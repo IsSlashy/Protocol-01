@@ -1,6 +1,6 @@
 /** migrate_v1 (founder 2026-10-04 point 4): the instruction for the 0.1, 1 and 10 SOL pools, the request encoding, the relayer checks. */
 import { describe, expect, it } from 'vitest';
-import { Keypair, PublicKey, SystemProgram, SYSVAR_INSTRUCTIONS_PUBKEY, Transaction } from '@solana/web3.js';
+import { ComputeBudgetProgram, Keypair, PublicKey, SystemProgram, SYSVAR_INSTRUCTIONS_PUBKEY, Transaction, TransactionInstruction } from '@solana/web3.js';
 import { disc, migrationPda, pdas, v1Pdas, vpMigrateV1, ZK_SHIELDED } from '../src/chain/ix.js';
 import { checkMigration, decodeMigration, encodeMigration, type MigrationRequest } from '../src/migrate.js';
 import { u64le } from '../src/felt.js';
@@ -81,5 +81,30 @@ describe('migration request and the relayer checks', () => {
     expect(checkMigration(m2, relayer, 2n, new Set())).toContain('upload-payer');
     const m3 = await request(1_000_000_000n);
     expect(checkMigration(m3, relayer, 2n, new Set([Buffer.from(m3.args.nullifier).toString('hex')]))).toContain('nullifier');
+  });
+  it('audit 2026-12-04 R-1: refuses an upload that sets a compute unit price, one that requests units with a fee, and one made of ComputeBudget instructions alone; the prover's own limit instruction passes', async () => {
+    // what the attack sent: no verifier instruction, a limit and a price, so the fee the relayer pays is the sender's choice
+    const burn = await request(1_000_000_000n);
+    burn.uploads = [new Transaction({ feePayer: relayer, blockhash: '11111111111111111111111111111111', lastValidBlockHeight: 0 }).add(
+      ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 }),
+      ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 1_000_000_000_000n }),
+    )];
+    const fails = checkMigration(burn, relayer, 2n, new Set());
+    expect(fails).toContain('upload-fee');
+    expect(fails).toContain('upload-program');
+    // a price beside a real verifier instruction is refused all the same
+    const priced = await request(1_000_000_000n);
+    priced.uploads[0].add(ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 1n }));
+    expect(checkMigration(priced, relayer, 2n, new Set())).toEqual(['upload-fee']);
+    // the deprecated RequestUnits (tag 0) carries an additional fee
+    const legacy = await request(1_000_000_000n);
+    legacy.uploads[0].add(new TransactionInstruction({ programId: ComputeBudgetProgram.programId, keys: [], data: Buffer.from([0, 0x40, 0x0d, 0x03, 0x00, 0xff, 0xff, 0xff, 0xff]) }));
+    expect(checkMigration(legacy, relayer, 2n, new Set())).toEqual(['upload-fee']);
+    // a limit alone, with no verifier instruction, only spends the signature fee: refused
+    const idle = await request(1_000_000_000n);
+    idle.uploads.push(new Transaction({ feePayer: relayer, blockhash: '11111111111111111111111111111111', lastValidBlockHeight: 0 }).add(ComputeBudgetProgram.setComputeUnitLimit({ units: 1_400_000 })));
+    expect(checkMigration(idle, relayer, 2n, new Set())).toEqual(['upload-program']);
+    // the round trip the relayer does (decode of the request body) keeps the refusal
+    expect(checkMigration(decodeMigration(encodeMigration(priced)), relayer, 2n, new Set())).toEqual(['upload-fee']);
   });
 });

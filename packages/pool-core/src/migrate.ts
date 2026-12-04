@@ -60,7 +60,17 @@ export function decodeMigration(b: Uint8Array): MigrationRequest {
   };
 }
 
-export type MigrationFailure = 'denomination' | 'era' | 'shape' | 'upload-program' | 'upload-payer' | 'nullifier';
+export type MigrationFailure = 'denomination' | 'era' | 'shape' | 'upload-program' | 'upload-payer' | 'upload-fee' | 'nullifier';
+
+/**
+ * Audit 2026-12-04 (R-1): the only ComputeBudget instruction an upload may carry is SetComputeUnitLimit (tag 2 and a
+ * u32, 5 bytes), which is what the v1 prover of the web app writes. SetComputeUnitPrice (tag 3) and the deprecated
+ * RequestUnits (tag 0, it carries an additional fee) let the sender of the request choose the priority fee of a
+ * transaction our relayer signs as fee payer: up to the whole balance of the key in one transaction.
+ */
+function isCuLimitOnly(data: Uint8Array): boolean {
+  return data.length === 5 && data[0] === 2;
+}
 
 /** The relayer's checks before it signs anything: the pool, the era, the shapes, and upload transactions that only touch the v1 verifier. */
 export function checkMigration(m: MigrationRequest, relayerKey: PublicKey, era: bigint, landedOrInFlight: Set<string>): MigrationFailure[] {
@@ -70,8 +80,12 @@ export function checkMigration(m: MigrationRequest, relayerKey: PublicKey, era: 
   if (m.args.nullifier.length !== 32 || m.args.merkleRoot.length !== 32 || m.args.x.length !== 32 || m.args.siblings.length !== m.args.directions.length || m.args.siblings.length > 16) f.push('shape');
   for (const t of m.uploads) {
     if (!t.feePayer?.equals(relayerKey)) f.push('upload-payer');
+    // R-1: an upload does something for the migration (one verifier instruction at least); a transaction of
+    // ComputeBudget instructions alone only spends the relayer's fee
+    if (!t.instructions.some((ix) => ix.programId.equals(V1_VERIFIER))) f.push('upload-program');
     for (const ix of t.instructions) {
-      if (!ix.programId.equals(V1_VERIFIER) && !ix.programId.equals(COMPUTE_BUDGET)) f.push('upload-program');
+      if (ix.programId.equals(COMPUTE_BUDGET)) { if (!isCuLimitOnly(ix.data)) f.push('upload-fee'); }
+      else if (!ix.programId.equals(V1_VERIFIER)) f.push('upload-program');
       // the relayer signs only as the buffer authority and fee payer
       for (const k of ix.keys) if (k.isSigner && !k.pubkey.equals(relayerKey)) f.push('upload-payer');
     }

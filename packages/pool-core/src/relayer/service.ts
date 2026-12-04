@@ -39,6 +39,7 @@ import { bufferPayload } from '../vjs';
 import { BLOCKHASH_LIFE_BLOCKS, createChainRunner, JOURNAL_EXPIRY_MARGIN_BLOCKS, type FlowStage, type RpcLike } from './runner';
 import { connectionRpc, newMeter, type RateMeter } from './rpc';
 import { envelopeRelayProfile, parseConfig, readPoolAccounts, readRelayerView } from './chainView';
+import type { MigrationRequest } from '../migrate';
 
 export interface ServiceConfig {
   rpcUrls: readonly string[];
@@ -383,9 +384,15 @@ export function createService(c: ServiceConfig): Service {
         inFlight.set(id, st);
         try { return await runner.runFlow(sub, opts); } finally { inFlight.delete(id); }
       },
-      runMigration: (m) => runner.runMigration!(m),
-      heldAt: async (pda) => BigInt(await conn.getBalance(pda, 'confirmed')),
-      runSweep: (era, x) => runner.runSweep!(era, x),
+      // Audit 2026-12-04 (R-1, R-3): an envelope relay serves neither migrate_v1 nor sweep_migrate. An envelope pool
+      // holds no v1 note, the mainnet program does not compile the two instructions (lib.rs, cfg(not(mainnet))), and a
+      // request that can only fail fed the breaker and the loss cap the payments share. Left out here, the relayer
+      // answers 'not served' before any admission or outcome (relayer/index.ts handleMigration, handleSweep).
+      ...(c.requireEnvelopeProfile ? {} : {
+        runMigration: (m: MigrationRequest) => runner.runMigration!(m),
+        heldAt: async (pda: PublicKey) => BigInt(await conn.getBalance(pda, 'confirmed')),
+        runSweep: (era: bigint, x: Uint8Array) => runner.runSweep!(era, x),
+      }),
       position: (id) => operatorPool?.position(id) ?? null,
       landedBefore: (id) => runner.landedBefore!(id),
       // D25, review 2026-11-09: a job that ended without taking the lease kept for it: the lease is released now
