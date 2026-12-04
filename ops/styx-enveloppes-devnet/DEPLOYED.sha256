@@ -15,3 +15,20 @@ c95480d760a8ab3d5e7177db817bec35b14a5413e9a5b9a47b1ea4cf782e7e7a wrapper-rev 472
 # paths read "../Styx-devnet-enveloppes-20261129/..." and "../Protocol-01-t7/...". A rebuild elsewhere
 # matches the normalized hash below (normalize-bundle.cjs: module paths cut back to their path inside the checkout).
 83c3e4516ddd88d3000830912948408197c1c6d3388accd7ef26083a1f2ac206 worker-rev 3f9db78c00c7be12a1e3a5f856727fc6c43812ae worker.mjs-normalized
+# The files of the Railway deployment 01ff0cf1 of styx-enveloppes-devnet (relay D75), live since 2026-12-03 and still
+# live on 2026-12-04. Source: the folder deploy/relay-d75-20261203 of the run D:/Protocol-01-runs/v1-envelopes-2026-11-30,
+# made by build-relay.sh with --wrapper-rev 1b609473 --worker-rev 2ca2e6ce and uploaded after sha256sum -c against its
+# SHA256SUMS (LEAD-NOTES 2026-12-03 13:06); its six files hash to the values below on 2026-12-04, and the five wrapper
+# files equal git show 1b609473:ops/styx-enveloppes-devnet/<file>. Unlike the 0f7961a3 lines above, the files of the
+# running container were not hashed and the image digest was not recorded. A second build from the same revisions
+# (ops/build/relay-d75-rebuild in that run) gave the same normalized worker hash, on the same machine (R-10).
+# 2ca2e6ce is on v1/relay-20261203, save/2026-12-03/v1-relay and their descendants, not on master (2026-12-04): keep
+# one of those refs while this deployment is live.
+f4705f990740a1a08cdafc62b90a83578ec4b2de78399c7aa5a923c094844df6 wrapper-rev 1b6094737ffd7191ec37ee110cc051db057d6a96 Dockerfile
+a12cd4a716defd2a7d357dcdcb0257732f97be7e450c4eb1fa1c236955e9b177 wrapper-rev 1b6094737ffd7191ec37ee110cc051db057d6a96 package.json
+5407133af285940eeacd18c9a9a0daf3ef2a320446bcd9e2328d6ea20647f610 wrapper-rev 1b6094737ffd7191ec37ee110cc051db057d6a96 package-lock.json
+d5ae0a76953caed08e72d5fabbdeacac011d0b50464757898b1d4e2bc83a9589 wrapper-rev 1b6094737ffd7191ec37ee110cc051db057d6a96 railway.json
+c247243793011a14c5df8974f4556c2f4309a52c3980066a45d3dd0ce30e3ffd wrapper-rev 1b6094737ffd7191ec37ee110cc051db057d6a96 server.mjs
+# worker.mjs as uploaded: 22a6d2141069d8203c923f9bc24ae2e2d56bd9a100101ef56c738832970f18ca (module paths of the build
+# folder); normalized:
+e8e54e974447d1ee872b513fff54f2ecea02ba55a1787f279148128424509010 worker-rev 2ca2e6ce69831adae81b679e064cf4be0d681ba9 worker.mjs-normalized

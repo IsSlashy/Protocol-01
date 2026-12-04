@@ -3,10 +3,13 @@
 #
 #   build-relay.sh <out-dir> [--wrapper-rev REV] [--worker-rev REV] [--deps DIR]
 #
-#   --wrapper-rev  revision of Dockerfile, server.mjs, railway.json, package.json, package-lock.json (default HEAD;
-#                  472113ff4cac86f3e624481d2e4c0ac53bc05b49 is the set deployed on 2026-11-29)
-#   --worker-rev   revision whose ops/styx-v2-ticker bundle becomes worker.mjs (default the trial revision
-#                  3f9db78c00c7be12a1e3a5f856727fc6c43812ae)
+#   --wrapper-rev  revision of Dockerfile, server.mjs, railway.json, package.json, package-lock.json (default
+#                  1b6094737ffd7191ec37ee110cc051db057d6a96, the set of the live deployment 01ff0cf1 of 2026-12-03;
+#                  472113ff4cac86f3e624481d2e4c0ac53bc05b49 is the set deployed on 2026-11-29; HEAD builds the next one)
+#   --worker-rev   revision whose ops/styx-v2-ticker bundle becomes worker.mjs (default
+#                  2ca2e6ce69831adae81b679e064cf4be0d681ba9, the worker of the live deployment 01ff0cf1, relay D75;
+#                  3f9db78c00c7be12a1e3a5f856727fc6c43812ae is the trial revision of 2026-11-29)
+#                  The defaults are the revisions of the last deployment recorded in DEPLOYED.sha256 (deployed.test.mjs).
 #   --deps         an existing checkout whose pnpm-lock.yaml is byte-identical to the worker revision's: its
 #                  node_modules and packages/pool-core/node_modules are linked instead of a fresh
 #                  `pnpm install --frozen-lockfile` (the install costs RAM; the lock check keeps the result equal)
@@ -23,8 +26,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(git -C "$here" rev-parse --show-toplevel) || exit 2
 out=${1:?usage: build-relay.sh <out-dir> [--wrapper-rev REV] [--worker-rev REV] [--deps DIR]}
 shift
-wrapper_rev=HEAD
-worker_rev=3f9db78c00c7be12a1e3a5f856727fc6c43812ae
+wrapper_rev=1b6094737ffd7191ec37ee110cc051db057d6a96
+worker_rev=2ca2e6ce69831adae81b679e064cf4be0d681ba9
 deps=
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -94,4 +97,5 @@ while read -r sum kind rev name; do
   if [ "$got" = "$sum" ]; then echo "match    $name"; else echo "MISMATCH $name: built $got, deployed $sum"; status=1; fi
 done < "$here/DEPLOYED.sha256"
 echo "$checked recorded hashes checked"
+[ "$checked" -eq 0 ] && echo "no hash is recorded for these revisions: this build is not compared with any deployment"
 exit $status
