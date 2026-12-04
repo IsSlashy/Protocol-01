@@ -4,13 +4,14 @@
  * stored; the guards are aggregate only (pool-core src/server/read.ts).
  */
 import { NextRequest, NextResponse } from 'next/server';
-import { createReadGuard, handleRead } from '@protocol-01/pool-core/server';
+import { createReadGuard, handleRead, READ_PER_HOUR_DEFAULT } from '@protocol-01/pool-core/server';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 const guard = createReadGuard({
-  perHour: Number(process.env.P01_V2_READ_PER_HOUR ?? '') || 20_000,
+  // audit 2026-12-04 (W-5): weighted calls, a batch counts each call (pool-core server/read.ts readWeight)
+  perHour: Number(process.env.P01_V2_READ_PER_HOUR ?? '') || READ_PER_HOUR_DEFAULT,
   maxInFlight: Number(process.env.P01_V2_READ_MAX_IN_FLIGHT ?? '') || 32,
 });
 

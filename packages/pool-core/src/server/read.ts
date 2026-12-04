@@ -4,7 +4,8 @@
  * Since point 86 (2026-10-07) it is also what the worker's OHTTP read gateway answers (handlers.ts handleOhttpRead),
  * and the site's plain read proxy when no OHTTP read route is available.
  * Point-10 guards, all without the client IP: cheap rejection before any RPC call (method, size, JSON shape,
- * an allow-list of methods, a batch bound), a global hourly cap, and a bounded in-flight count that sheds load
+ * an allow-list of methods, a batch bound), a global hourly cap in weighted calls (audit 2026-12-04, W-5: a batch
+ * counts each call, getProgramAccounts 10), and a bounded in-flight count that sheds load
  * with a clean 503. Nothing here logs or stores anything about a request; the counters are aggregate only.
  */
 import { hmac } from '@noble/hashes/hmac.js';
@@ -25,27 +26,51 @@ export const READ_METHODS: ReadonlySet<string> = new Set([
 export const READ_MAX_BYTES = 64 * 1024;
 export const READ_MAX_BATCH = 20;
 
+/**
+ * Audit 2026-12-04 (W-5, founder decision of 2026-12-04): what one call costs against the hourly cap. A batch counts
+ * every call it holds (it was one, whatever it held), and getProgramAccounts, the scan an RPC charges most for, counts
+ * 10. Every other allowed method counts 1.
+ */
+export const READ_CALL_WEIGHT: Readonly<Record<string, number>> = Object.freeze({ getProgramAccounts: 10 });
+/**
+ * The default hourly cap in weighted calls (founder decision of 2026-12-04): ten times the 20,000 requests it was, so
+ * honest batched reads keep the room they had, while a request of 20 getProgramAccounts now takes 200 of it.
+ */
+export const READ_PER_HOUR_DEFAULT = 200_000;
+
+/** the weight of a request's calls against the hourly cap (the calls are already checked against READ_METHODS) */
+export function readWeight(calls: readonly { method: string }[]): number {
+  let w = 0;
+  for (const c of calls) w += Object.prototype.hasOwnProperty.call(READ_CALL_WEIGHT, c.method) ? READ_CALL_WEIGHT[c.method] : 1;
+  return w;
+}
+
 export interface ReadGuard {
-  /** true when a request may go upstream now (counts it against the hour and the in-flight bound) */
-  enter(): 'ok' | 'hourly-cap' | 'busy';
+  /**
+   * 'ok' when a request of `weight` calls (readWeight, 1 by default) may go upstream now: counts its weight against the
+   * hour and the request against the in-flight bound
+   */
+  enter(weight?: number): 'ok' | 'hourly-cap' | 'busy';
   leave(): void;
   inFlight(): number;
 }
 
 export function createReadGuard(o: { perHour?: number; maxInFlight?: number; now?: () => number } = {}): ReadGuard {
-  const perHour = o.perHour ?? 20_000;
+  const perHour = o.perHour ?? READ_PER_HOUR_DEFAULT;
   const maxInFlight = o.maxInFlight ?? 32;
   const now = o.now ?? Date.now;
   let hour = Math.floor(now() / 3_600_000);
   let count = 0;
   let live = 0;
   return {
-    enter() {
+    enter(weight = 1) {
       const h = Math.floor(now() / 3_600_000);
       if (h !== hour) { hour = h; count = 0; }
-      if (count >= perHour) return 'hourly-cap';
+      // a weight that is not a positive whole number counts as 1, never as less
+      const w = Number.isSafeInteger(weight) && weight > 1 ? weight : 1;
+      if (count + w > perHour) return 'hourly-cap';
       if (live >= maxInFlight) return 'busy';
-      count += 1;
+      count += w;
       live += 1;
       return 'ok';
     },
@@ -116,7 +141,7 @@ export async function handleRead(
   const calls = Array.isArray(parsed) ? parsed : [parsed];
   if (calls.length === 0 || calls.length > READ_MAX_BATCH) return json(400, { error: 'batch size' });
   if (!calls.every(wellFormed)) return json(400, { error: 'not an allowed JSON-RPC read' });
-  const verdict = o.guard.enter();
+  const verdict = o.guard.enter(readWeight(calls as { method: string }[]));
   if (verdict === 'hourly-cap') return json(429, { error: 'read path over its hourly cap' });
   if (verdict === 'busy') return json(503, { error: 'read path busy, retry' });
   try {

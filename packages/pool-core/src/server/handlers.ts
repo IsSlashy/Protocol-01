@@ -274,5 +274,5 @@ export function handleOhttpKeys(gateway: Gateway): HttpReply {
 }
 export { createLinkStore, handleLinkPost, LINK_RECORD_BYTES, type LinkStore } from './links';
 export { createXClient, createXLockStore, handleXLockPost, LOCK_RECORD_BYTES, xAppsFromEnv, type XApp, type XClient, type XLockStore } from './xlock';
-export { createReadGuard, createRelayLimiter, handleRead, READ_METHODS, readRelayToken, sameToken, type ReadGuard } from './read';
+export { createReadGuard, createRelayLimiter, handleRead, READ_CALL_WEIGHT, READ_METHODS, READ_PER_HOUR_DEFAULT, readRelayToken, readWeight, sameToken, type ReadGuard } from './read';
 export { OHTTP_READ_PATH, READ_RELAY_HEADER } from '../transport/ohttpRead';
