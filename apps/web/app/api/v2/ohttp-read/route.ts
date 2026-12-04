@@ -9,7 +9,7 @@
  * (P01_V2_OHTTP_SECRET_KEY) answers here (local and preview setups; it then sees both, and is no relay).
  */
 import { NextRequest, NextResponse } from 'next/server';
-import { createReadGuard, createRelayLimiter, handleOhttpRead, OHTTP_READ_PATH, READ_RELAY_HEADER, readRelayToken } from '@protocol-01/pool-core/server';
+import { createReadGuard, createRelayLimiter, handleOhttpRead, OHTTP_READ_PATH, READ_PER_HOUR_DEFAULT, READ_RELAY_HEADER, readRelayToken } from '@protocol-01/pool-core/server';
 import { powSecretFromHex } from '@protocol-01/pool-core/pow';
 import { clientIp, v2Gateway, v2Service } from '@/lib/v2/service';
 import { forwardToOutcome, readGatewayUrl, unavailable } from '@/lib/v2/worker';
@@ -23,7 +23,8 @@ export const maxDuration = 90;
 const MAX_BODY = 66_000;
 const limiter = createRelayLimiter({ perMinute: Number(process.env.P01_V2_READ_PER_IP_MINUTE ?? '') || 600 });
 const guard = createReadGuard({
-  perHour: Number(process.env.P01_V2_READ_PER_HOUR ?? '') || 20_000,
+  // audit 2026-12-04 (W-5): weighted calls, a batch counts each call (pool-core server/read.ts readWeight)
+  perHour: Number(process.env.P01_V2_READ_PER_HOUR ?? '') || READ_PER_HOUR_DEFAULT,
   maxInFlight: Number(process.env.P01_V2_READ_MAX_IN_FLIGHT ?? '') || 32,
 });
 

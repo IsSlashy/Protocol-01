@@ -153,7 +153,8 @@ export async function main(): Promise<void> {
       const res = await fetch(urls[0], { method: 'POST', headers: { 'content-type': 'application/json' }, body: text, signal: AbortSignal.timeout(20_000) });
       return { status: res.status, body: await res.text() };
     },
-    guard: createReadGuard({ perHour: num('P01_V2_READ_PER_HOUR') ?? 60_000, maxInFlight: num('P01_V2_READ_MAX_IN_FLIGHT') ?? 32 }),
+    // audit 2026-12-04 (W-5): the cap counts weighted calls (read.ts readWeight); 600,000 is the 60,000 requests it was, times 10
+    guard: createReadGuard({ perHour: num('P01_V2_READ_PER_HOUR') ?? 600_000, maxInFlight: num('P01_V2_READ_MAX_IN_FLIGHT') ?? 32 }),
     relayToken: powSecret ? readRelayToken(powSecret) : null,
   } : undefined;
   if (gateway && !powSecret) console.log('v2 worker: the OHTTP read path takes reads from any caller (no P01_V2_POW_SECRET, no relay token)');
