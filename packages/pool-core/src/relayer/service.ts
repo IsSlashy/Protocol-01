@@ -38,7 +38,7 @@ import { decodeSubmission } from './submission';
 import { bufferPayload } from '../vjs';
 import { BLOCKHASH_LIFE_BLOCKS, createChainRunner, JOURNAL_EXPIRY_MARGIN_BLOCKS, type FlowStage, type RpcLike } from './runner';
 import { connectionRpc, newMeter, type RateMeter } from './rpc';
-import { envelopeRelayProfile, parseConfig, readPoolAccounts, readRelayerView } from './chainView';
+import { envelopeRelayProfile, parseConfig, readPoolAccounts, readRelayerView, vjsRefusedRecipients } from './chainView';
 import type { MigrationRequest } from '../migrate';
 
 export interface ServiceConfig {
@@ -343,7 +343,7 @@ export function createService(c: ServiceConfig): Service {
     // D25: the pool transactions' journal in the worker's durable store (a restart never sends one beside another)
     journal: c.store,
     maxPriorityFeeLamports: c.abuse?.maxPriorityFeeLamports ?? DEFAULT_ABUSE.maxPriorityFeeLamports,
-    precheck: async (st) => {
+    precheck: async (st, recipient) => {
       // perf-2026-10-10: the nullifier set (replica and open-epoch tail) is read while the accounts are, and the slot
       // with the accounts the config names; the checks below are the same
       const modelP = catchUp().then(() => vjsTail()).then((tail) => nfModelWithTail(replica, Number(st.g), tail));
@@ -355,16 +355,27 @@ export function createService(c: ServiceConfig): Service {
       const params = paramsFromConfig(config);
       const profile = envelopeRelayProfile(params, c.requireEnvelopeProfile);
       if (profile === 'mismatch') return 'envelope-profile';
-      const [[cpt, tree, q], slotN] = await Promise.all([
-        conn.getMultipleAccountsInfo([new PublicKey(pc.cptable), pdas.tree(c.era, Number(st.g)), new PublicKey(pc.queue)], 'confirmed'),
+      // audit 2026-12-04 (R-2): a payout's recipient is read in the same batch (no RPC call more), and a payout whose
+      // recipient was not handed over is refused (the runner always hands it over)
+      if (st.vOut > 0n && !recipient) return 'recipient';
+      const payee = st.vOut > 0n ? recipient : undefined;
+      const [[cpt, tree, q, rcp], slotN] = await Promise.all([
+        conn.getMultipleAccountsInfo([new PublicKey(pc.cptable), pdas.tree(c.era, Number(st.g)), new PublicKey(pc.queue), ...(payee ? [payee] : [])], 'confirmed'),
         conn.getSlot('confirmed'),
       ]);
       const slot = BigInt(slotN);
       if (!cpt || !q) return 'row';
+      const treeBytes = tree ? new Uint8Array(tree.data) : null;
+      const recipientView = payee ? {
+        key: payee.toBase58(),
+        account: rcp ? { owner: rcp.owner.toBase58(), executable: rcp.executable, lamports: BigInt(rcp.lamports), dataLen: rcp.data.length } : null,
+        poolKeys: vjsRefusedRecipients(c.era, pc, treeBytes, Number(st.g), c.signer.publicKey),
+        program: ZK_SHIELDED.toBase58(),
+      } : undefined;
       const model = await modelP;
       const seen = new Set(model.leaves.map(([v]) => hexOf(v)));
       const table = new Uint8Array(cpt.data);
-      const reason = precheck(st, { config, cptable: table, tree: tree ? new Uint8Array(tree.data) : null, queue: new Uint8Array(q.data), slot, spent: (nf) => seen.has(hexOf(nfValue(nf))) }, BigInt(c.headroomSlots ?? 150));
+      const reason = precheck(st, { config, cptable: table, tree: treeBytes, queue: new Uint8Array(q.data), slot, spent: (nf) => seen.has(hexOf(nfValue(nf))), recipient: recipientView }, BigInt(c.headroomSlots ?? 150));
       if (reason || profile === 'historical') return reason;
       if (!cpt.owner.equals(ZK_SHIELDED)) return 'row';
       const index = rowIndexOf(table, st.tLo);

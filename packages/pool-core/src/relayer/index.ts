@@ -145,6 +145,14 @@ export interface Relayer {
 const TRANSIENT = /fetch failed|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|timed? ?out|\b(?:429|502|503|504)\b|block height exceeded|Blockhash not found|TransactionExpired|no fresh blockhash|earlier pool transaction of this job is not settled/i;
 /** errors the program gave about the submission itself: final whatever else the text carries */
 const PROGRAM_ERROR = /custom program error|InstructionError/;
+/**
+ * Audit 2026-12-04 (R-2): VpError::VOut (9127), Recipient (9128) and Ext (9129) of vp_vjs, refusals that depend on the
+ * submission alone (its payout, its recipient, its records), never on shared state: an honest wallet does not cause
+ * them, and the same note fails the same way however often it is proved again.
+ */
+const SUBMISSION_FAULT = /"Custom":912[789](?!\d)|Custom\(912[789]\)|custom program error: 0x23a[789](?![0-9a-f])/i;
+/** audit 2026-12-04 (R-2): how long a quarantined body or nullifier is refused (one hour, the job status lifetime) */
+export const QUARANTINE_MS = 3_600_000;
 
 /** an error and its cause (a network failure's code), one line, no submission data */
 const errText = (e: unknown): string => {
@@ -350,6 +358,29 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
   const taking = new Set<string>();
   const bodyOf = new Map<string, string>();
   /**
+   * Audit 2026-12-04 (R-2): a flow a program error ended cost the relayer every transaction before it. Its body is
+   * refused for QUARANTINE_MS (a wallet proves again after a failure, it never sends the failed bytes again), and after
+   * a SUBMISSION_FAULT both nullifiers too, so the same note is not replayed at flow price with a new proof. A program
+   * error of shared state (a stale leaf, a config apply, an epoch limit reached meanwhile) quarantines the body only.
+   * Keys 'body:<digest>' and 'nf:<hex>', value the time it ends; in memory, like the job status.
+   */
+  const quarantine = new Map<string, number>();
+  function quarantined(digest: string, st: Statement): 'body' | 'nullifier' | null {
+    const t = now();
+    const live = (k: string) => { const u = quarantine.get(k); if (u === undefined) return false; if (u > t) return true; quarantine.delete(k); return false; };
+    if (live(`body:${digest}`)) return 'body';
+    return live(`nf:${toHex(st.nf1)}`) || live(`nf:${toHex(st.nf2)}`) ? 'nullifier' : null;
+  }
+  function quarantineAfter(id: string, st: Statement, msg: string): void {
+    if (!PROGRAM_ERROR.test(msg)) return;
+    const until = now() + QUARANTINE_MS;
+    const put = (k: string) => { quarantine.delete(k); quarantine.set(k, until); };
+    const digest = bodyOf.get(id);
+    if (digest) put(`body:${digest}`);
+    if (SUBMISSION_FAULT.test(msg)) { put(`nf:${toHex(st.nf1)}`); put(`nf:${toHex(st.nf2)}`); }
+    while (quarantine.size > JOBS_MAX) quarantine.delete(quarantine.keys().next().value as string);
+  }
+  /**
    * `own` (run2 relayer review 2026-11-09): the body is a persisted job a restarted worker takes back (resume): its
    * nullifiers are already held in flight for it, its status reads 'running' and its copy is still in the store; every
    * way out of here that does not run it gives all three back.
@@ -377,6 +408,15 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
     const held = jobs.get(id);
     const holds = !!held && now() - held.at <= 3_600_000 && /^(queued|running|discreet|landed)$/.test(held.s.state);
     if (!own && bodyOf.get(id) === digest && (taking.has(id) || holds)) { adm.rejected('nullifier'); log('duplicate: the job is already held'); return; }
+    // audit 2026-12-04 (R-2): the body of a flow a program error ended keeps that job's status; another body of a
+    // quarantined note is refused with a reason the wallet reads at once
+    const q = own ? null : quarantined(digest, st);
+    if (q) {
+      adm.rejected('nullifier');
+      log(`refused: quarantined (${q})`);
+      if (q === 'nullifier' && !heldNow(id)) mark(id, { state: 'refused', reason: 'quarantine' });
+      return;
+    }
     bodyOf.delete(id);
     bodyOf.set(id, digest);
     while (bodyOf.size > JOBS_MAX) bodyOf.delete(bodyOf.keys().next().value as string);
@@ -540,7 +580,7 @@ export function createRelayer(cfg: RelayerConfig): Relayer {
           const again = tries === 0 && TRANSIENT.test(msg) && !PROGRAM_ERROR.test(msg);
           // (review 2026-11-09: 'unsettled' = a pool transaction of an earlier run of this job may still land)
           mark(id, again ? { state: 'running' } : { state: before ? 'refused' : 'failed', reason: before ? msg.replace(/^precheck: /, '').replace(/^nullifier reserved.*/, 'reserved') : /earlier pool transaction of this job is not settled/.test(msg) ? 'unsettled' : 'chain' });
-          if (!again) return;
+          if (!again) { if (!before) quarantineAfter(id, st, msg); return; }
         }
       }
     } finally {

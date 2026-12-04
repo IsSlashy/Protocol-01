@@ -34,6 +34,22 @@ export function parseConfig(b: Uint8Array): PoolLayoutRead {
   };
 }
 
+/**
+ * Audit 2026-12-04 (R-2): the accounts vp_vjs refuses as the recipient of a payout (value_pool/ix.rs step 6:
+ * IX_CONFIG, IX_VAULT, IX_POT, IX_QUEUE, IX_CPT, IX_ACC, IX_TREE, IX_NFT, IX_CUR, IX_NEXT, IX_STAGE), in base58, as the
+ * relayer's pool transaction names them (chain/ix.ts vpVjs). Accounts that do not exist yet (the next tree, the stage)
+ * are named here too: the program compares keys, not owners. `treeG`: the tree state of the statement's tree g, whose
+ * bytes 24 to 56 name its nullifier tree (readPoolAccounts); null leaves that one out (the precheck refuses 'tree').
+ */
+export function vjsRefusedRecipients(era: bigint, cfg: PoolLayoutRead, treeG: Uint8Array | null, g: number, submitter: PublicKey): string[] {
+  const keys = [
+    pdas.config(era), pdas.vault(era), pdas.pot(era), new PublicKey(cfg.queue), new PublicKey(cfg.cptable), pdas.acc(era),
+    pdas.tree(era, g), pdas.tree(era, cfg.currentTree), pdas.tree(era, cfg.currentTree + 1), pdas.stage(submitter),
+  ];
+  if (treeG && treeG.length >= 56) keys.push(new PublicKey(treeG.slice(24, 56)));
+  return keys.map((k) => k.toBase58());
+}
+
 export function queueFree(b: Uint8Array): number {
   const head = readU64le(b, 16); const tail = readU64le(b, 24); const cap = readU64le(b, 48);
   return Number(cap - (tail - head));

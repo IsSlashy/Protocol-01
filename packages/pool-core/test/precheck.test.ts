@@ -105,3 +105,23 @@ describe('WP10c gate r1: operator lease and proof window', () => {
     expect(OPERATOR_LEASE_MAX_SLOTS >= BigInt(DEFAULT_POOL_PARAMS.windowSlots)).toBe(true);
   });
 });
+
+describe('audit 2026-12-04 R-2: precheck refuses a payout whose recipient the pool transaction would fail on', () => {
+  const pool = 'ZKShie1dedXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX';
+  const exit = (over: Partial<Statement> = {}) => base({ vOut: 100_000n, bExit: B_EXIT_CLAIM, ...over });
+  const at = (key: string, account: { owner: string; executable: boolean; lamports: bigint; dataLen: number } | null, poolKeys: string[] = ['Vau1t1111111111111111111111111111111111111']) =>
+    chain({ recipient: { key, account, poolKeys, program: pool } });
+  const wallet = { owner: '11111111111111111111111111111111', executable: false, lamports: 5_000_000n, dataLen: 0 };
+  it('an exit to a funded wallet passes; to a pool account, a program-owned account, a sysvar or under the rent minimum it is refused as "recipient"', () => {
+    expect(precheck(exit(), at('Wa11et1111111111111111111111111111111111111', wallet), 150n)).toBeNull();
+    expect(precheck(exit(), at('Vau1t1111111111111111111111111111111111111', null), 150n)).toBe('recipient');
+    expect(precheck(exit(), at('Wa11et1111111111111111111111111111111111111', { ...wallet, owner: pool }), 150n)).toBe('recipient');
+    expect(precheck(exit(), at('SysvarRent111111111111111111111111111111111', null), 150n)).toBe('recipient');
+    // 100,000 lamports into a new account leave it under the 890,880 rent-exempt minimum: the runtime refuses it
+    expect(precheck(exit(), at('Wa11et1111111111111111111111111111111111111', null), 150n)).toBe('recipient');
+  });
+  it('only a payout is checked (v_out = 0 names no public recipient), and a payout off the grid stays "v-out"', () => {
+    expect(precheck(base(), at('Vau1t1111111111111111111111111111111111111', null), 150n)).toBeNull();
+    expect(precheck(exit({ vOut: 100_001n }), at('Vau1t1111111111111111111111111111111111111', null), 150n)).toBe('v-out');
+  });
+});

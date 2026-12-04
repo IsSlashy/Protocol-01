@@ -124,8 +124,11 @@ export interface ChainRunnerConfig {
   sendAttempts?: number;
   /** WP10c: operator events (lease, release, retry), no submission data */
   log?: (line: string) => void;
-  /** WP10c item 3: every vp_vjs precondition on the chain as it is now; a reason refuses the flow before any transaction */
-  precheck?: (st: Statement) => Promise<string | null>;
+  /**
+   * WP10c item 3: every vp_vjs precondition on the chain as it is now; a reason refuses the flow before any transaction.
+   * Audit 2026-12-04 (R-2): `recipient`, the payout's public recipient, is handed over whenever v_out > 0.
+   */
+  precheck?: (st: Statement, recipient?: PublicKey) => Promise<string | null>;
   /** test hook: the stage write size (default chain/flow.ts STAGE_WRITE_BYTES) */
   stageWriteBytes?: number;
   /**
@@ -550,7 +553,8 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
       const claim = pkB && sub.claimSig ? { pk: pkB, sig: sub.claimSig } : null;
       // WP10c item 3: nothing is sent for a flow the chain would refuse (zero transactions, a reason the client can use);
       // a flow that waited for an operator buffer is checked again once it holds one (its window may have run out)
-      const gate = async () => { const why = cfg.precheck ? await cfg.precheck(st) : null; if (why) throw new Error(`precheck: ${why}`); };
+      const payee = st.vOut > 0n ? new PublicKey(sub.recipient) : undefined;
+      const gate = async () => { const why = cfg.precheck ? await cfg.precheck(st, payee) : null; if (why) throw new Error(`precheck: ${why}`); };
       if (!cfg.operatorPool) await gate();
       // WP10b: the reads the flow needs start now and overlap tx A (pool accounts, checkpoint row, nullifier model)
       const paP = cfg.pa();
