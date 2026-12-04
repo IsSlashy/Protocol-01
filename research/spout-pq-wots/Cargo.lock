@@ -1143,6 +1143,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 
 [[package]]
+name = "hbs-lms"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b4ce7c3ed7650d791a5403f21e5d6b5df4c9157cf173fd7d9a1a437b692aaf79"
+dependencies = [
+ "digest 0.10.7",
+ "sha2 0.10.9",
+ "sha3",
+ "signature",
+ "subtle",
+ "tinyvec",
+ "zeroize",
+]
+
+[[package]]
 name = "hermit-abi"
 version = "0.1.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4205,6 +4220,7 @@ dependencies = [
 name = "spout-pq-wots"
 version = "0.1.0"
 dependencies = [
+ "hbs-lms",
  "litesvm",
  "sha2 0.10.9",
  "solana-account",

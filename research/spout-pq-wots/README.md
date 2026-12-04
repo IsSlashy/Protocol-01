@@ -1,4 +1,4 @@
-# Styx WOTS on Solana, measured for Spout
+# Styx WOTS and LMS on Solana, measured for Spout
 
 Question: can a post-quantum signature replace the Ed25519 quote check in Spout's `leveraged_buy`
 (spoutVault `leverage_quote.rs`)? The quote signer is one backend key that signs many quotes, so
@@ -23,6 +23,23 @@ result. That is 2,144 bytes instead of the SDK's 4,288 (signature plus public ke
 - A changed message and a wrong root are both rejected.
 - `matches_the_styx_sdk_vector` checks this Rust port against the SDK build (Styx 525f7057).
 
+## LMS, the standard version (RFC 8554, LMS_SHA256_M32 with LMOTS_SHA256_N32_W4)
+
+Every chain step is keyed by the tree id, the leaf, the chain and the step, and the message hash
+takes a randomizer: what the plain Styx chains lack. Checked against real signatures from
+hbs-lms 0.1.1 (Fraunhofer AISEC): the off-chain port reaches hbs-lms's root for all 32 leaves
+of an H5 key, and the program verifies all 32 on chain. A changed quote, a wrong root and a
+flipped signature byte are rejected. The message is the 176-byte quote itself.
+
+| Tree | CU | Bytes in the buffer |
+|---|---|---|
+| H5 (32 quotes), 32 real signatures | avg 87,076, max 97,090 | 2,348 |
+| H20 (a million quotes), one signature | 92,932 | 2,828 |
+
+About 10 % above the plain Styx chains (each step hashes 55 bytes instead of 32), still well
+under 200,000 CU. The prototype accepts any H5 to H25 type: production must pin the LMS and
+LM-OTS types to the key's own.
+
 ## Run
 
     cargo build-sbf --sbf-out-dir <out>
@@ -30,7 +47,6 @@ result. That is 2,144 bytes instead of the SDK's 4,288 (signature plus public ke
 
 ## Not covered here
 
-- The chains have no per-chain key or mask. For one key that signs up to 2^20 quotes, the
-  standard (WOTS+ in XMSS, RFC 8391, or LMS, RFC 8554; NIST SP 800-208) is the safer choice, and
-  the backend must keep a counter so a leaf is never used twice.
+- The backend's state: a counter so a leaf is never used twice (NIST SP 800-208 rules for
+  stateful hash-based signatures), and where it lives.
 - Generating a 2^20 tree, and where the backend keeps its state.
