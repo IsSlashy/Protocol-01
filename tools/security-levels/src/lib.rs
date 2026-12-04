@@ -20,8 +20,10 @@
 //!   implements alone since lane ext4 (2026-11-04). Profile R was decided at
 //!   the D1 gate; none of them is deployed. `tests/v2_format.rs` holds V61
 //!   to the crate's own compile-time pins, and R, V48 and V36 to the pins it
-//!   had at commit 5d2ef286 (a frozen copy in `tests/data/`). V48, V36 and
-//!   V61 are not in the published document; `--terms` prints V61.
+//!   had at commit 5d2ef286 (a frozen copy in `tests/data/`). V48 and V36
+//!   are not in the published document; V61, the profile the verifier v2
+//!   pins, is (its own section since the audit of 2026-12-04, plan lot D,
+//!   step D3; `tests/v61_line.rs`), and `--terms` prints it.
 //!
 //! # Commands
 //!

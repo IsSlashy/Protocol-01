@@ -82,6 +82,16 @@ Profile R was decided at the D1 gate (2026-09-23); Q and R-128 are kept for comp
 The master plan's Phase 3 exit asks for at least 100 in the Johnson (theorem) regime for C6v2 and C7v2. Under BCIKS20 it is met by R and R-128 and not by Q (`tests/v2_profiles.rs`).
 For R and R-128 the conjectured column is above what SHA-256 allows a non-interactive proof: its collision bound caps the classical figure, and its quantum bound caps the quantum line at 85.33.
 
+## V61 (the profile the V1 envelopes verify)
+
+`programs/p01_stark_verifier_v2` verifies profile V61 (`src/lib.rs`: `pub type S = p01_compact_v2::ProfileV61;`), the value join-split shape over F_p^4 that `v2/compact-v2` implements since lane ext4 (2026-11-04). The calculator's profile is held to the compile-time pins of `v2/compact-v2/src/params.rs` by `tests/v2_format.rs`, and `tests/v61_line.rs` fails if the verifier pins another profile: n = 4096, w = 65 (61 constrained columns and the 4 coordinates of R), k = 8, L = 70, |D0| = 131072, rho = 1/32, 5 folds to a final polynomial of 128 coefficients, q = 61, g = 20 (`GRINDING_BITS_V2` of `v2/transcript/src/lib.rs`), e = 4, C <= 256. Every batching coefficient is an independent element of F_p^4; as in A9, the terms used are those written for the powers of one challenge.
+
+| Profile | e | n | w | L | LDE | rho | r | q | g | Unique decoding | Johnson, BCIKS20 (m) | Johnson, BCHKS25 (m) | Conjectured | With the SHA-256 cap: UD / Johnson BCIKS20 / conj. | Quantum: UD / Johnson BCIKS20 / conj. |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| V61 | 4 | 4096 | 65 | 70 | 131072 | 1/32 | 5 | 61 | 20 | 78.28 | 171.02 (m=34) | 172.39 (m=656) | 236.60 | 78.28 / 128.00 / 128.00 | 39.14 / 85.33 / 85.33 |
+
+The V61 figure a document may quote is the Johnson BCIKS20 column with the SHA-256 cap: 128.00 classical and 85.33 quantum, each next to its regime. The unique-decoding column is the floor that needs no list-decoding theorem: 78.28 classical and 39.14 quantum. In both theorem regimes the query and grinding term sets the figure; every other term is above 174.20, so the challenge field does not bind.
+
 ## Hash-collision lines
 
 | Hash | Used for | Output, nominal | Classical collision (birthday) | Quantum collision (BHT) |
@@ -281,6 +291,22 @@ n = 1024, w = 34, k = 8, L = 40, LDE = 32768, rho = 1/32, rho+ = 1026/32768, r =
 | **All terms, union bound** | **60.90** | **128.36** | **132.65** | **174.60** |
 | With the SHA-256 cap (classical, random-oracle model) | 60.90 | 128.00 | 128.00 | 128.00 |
 | Quantum (CMS19, half, capped at 85.33) | 30.45 | 64.18 | 66.32 | 85.33 |
+
+### V61 VJS shape over F_p^4 (lane ext4) (the V1 envelopes)
+
+n = 4096, w = 65, k = 8, L = 70, LDE = 131072, rho = 1/32, rho+ = 4098/131072, r = 5, q = 61, g = 20, e = 4, C <= 256, challenges: uniform.
+
+| Term | Unique decoding (theorem) | Johnson, BCIKS20 (theorem, headline) (m=34) | Johnson, BCHKS25 (theorem, 2025, informational) (m=656) | Conjectured (repository formula) |
+|---|---|---|---|---|
+| ALI | 247.99 | 240.39 | 236.14 | n/a |
+| DEEP | 240.82 | 233.22 | 228.97 | n/a |
+| FRI batching | 233.93 | 174.20 | 179.18 | n/a |
+| FRI folds (5 rounds, summed) | 239.04 | 227.06 | 185.33 | n/a |
+| FRI queries + grinding | 78.28 | 171.19 | 172.41 | 325.00 |
+| Field floor | n/a | n/a | n/a | 236.60 |
+| **All terms, union bound** | **78.28** | **171.02** | **172.39** | **236.60** |
+| With the SHA-256 cap (classical, random-oracle model) | 78.28 | 128.00 | 128.00 | 128.00 |
+| Quantum (CMS19, half, capped at 85.33) | 39.14 | 85.33 | 85.33 | 85.33 |
 
 ## Published v1 figures
 

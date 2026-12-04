@@ -416,8 +416,9 @@ pub fn v2_retired_value_profiles() -> Vec<StarkParams> {
 // reaches the SHA-256 ceiling 256/3. `v2/compact-v2` implements this profile
 // alone since lane ext4 (`ProfileV61`, 2026-11-04); `tests/v2_format.rs` holds
 // it to that crate's pins and recomputes q with the rule below. `--terms`
-// prints it. It is not in the published document: putting it there is a
-// founder decision (lane ext4 report).
+// prints it. The published document carries it in its own section since the
+// audit of 2026-12-04 (plan lot D, step D3, deliverable 3, handed over by the
+// founder; `tests/v61_line.rs`).
 
 /// The quantum target of profile V61: the SHA-256 ceiling 256/3 (the BHT
 /// collision bound, at which `calc::quantum_bits` caps every quantum line).

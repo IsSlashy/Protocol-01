@@ -268,6 +268,88 @@ fn v2_summary(out: &mut String, rows: &[Row]) {
     let _ = writeln!(out);
 }
 
+/// Profile V61: the profile `programs/p01_stark_verifier_v2` pins, the one the
+/// V1 envelopes verify (audit 2026-12-04, plan lot D, step D3, deliverable 3).
+fn v61_summary(out: &mut String, row: &Row) {
+    let p = &row.p;
+    let _ = writeln!(out, "## V61 (the profile the V1 envelopes verify)\n");
+    let _ = writeln!(
+        out,
+        "`programs/p01_stark_verifier_v2` verifies profile V61 (`src/lib.rs`: `pub type S = p01_compact_v2::ProfileV61;`), \
+         the value join-split shape over F_p^4 that `v2/compact-v2` implements since lane ext4 (2026-11-04). The calculator's \
+         profile is held to the compile-time pins of `v2/compact-v2/src/params.rs` by `tests/v2_format.rs`, and \
+         `tests/v61_line.rs` fails if the verifier pins another profile: n = {}, w = {} (61 constrained columns and the 4 \
+         coordinates of R), k = {}, L = {}, |D0| = {}, rho = {}, {} folds to a final polynomial of {} coefficients, q = {}, \
+         g = {} (`GRINDING_BITS_V2` of `v2/transcript/src/lib.rs`), e = {}, C <= {}. Every batching coefficient is an \
+         independent element of F_p^4; as in A9, the terms used are those written for the powers of one challenge.\n",
+        p.trace_length,
+        p.trace_width,
+        p.quotient_segments,
+        p.batched_functions(),
+        p.lde_size,
+        rho_text(p),
+        p.folds(),
+        p.trace_length >> p.folds(),
+        p.num_queries,
+        p.grinding_bits,
+        p.ext_degree,
+        p.constraint_bound,
+    );
+    let _ = writeln!(
+        out,
+        "| Profile | e | n | w | L | LDE | rho | r | q | g | Unique decoding | Johnson, BCIKS20 (m) | Johnson, BCHKS25 (m) | Conjectured | With the SHA-256 cap: UD / Johnson BCIKS20 / conj. | Quantum: UD / Johnson BCIKS20 / conj. |"
+    );
+    let _ = writeln!(out, "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+    let jb = row.get(Regime::JohnsonBciks20);
+    let j25 = row.get(Regime::JohnsonBchks25);
+    let _ = writeln!(
+        out,
+        "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {}{} | {}{} | {} | {} / {} / {} | {} / {} / {} |",
+        p.label,
+        p.ext_degree,
+        p.trace_length,
+        p.trace_width,
+        p.batched_functions(),
+        p.lde_size,
+        rho_text(p),
+        p.folds(),
+        p.num_queries,
+        p.grinding_bits,
+        b(row.get(Regime::UniqueDecoding).bits),
+        b(jb.bits),
+        m_text(jb),
+        b(j25.bits),
+        m_text(j25),
+        b(row.get(Regime::Conjectured).bits),
+        b(row.capped(Regime::UniqueDecoding)),
+        b(row.capped(Regime::JohnsonBciks20)),
+        b(row.capped(Regime::Conjectured)),
+        b(row.quantum(Regime::UniqueDecoding)),
+        b(row.quantum(Regime::JohnsonBciks20)),
+        b(row.quantum(Regime::Conjectured)),
+    );
+    // the smallest term other than the query term, over the two theorem regimes the text names
+    let others = [Regime::UniqueDecoding, Regime::JohnsonBciks20]
+        .iter()
+        .flat_map(|&r| {
+            let res = row.get(r);
+            GROUPS.iter().filter(|g| **g != "FRI queries + grinding").filter_map(move |g| res.group_bits(g))
+        })
+        .fold(f64::MAX, f64::min);
+    let _ = writeln!(
+        out,
+        "\nThe V61 figure a document may quote is the Johnson BCIKS20 column with the SHA-256 cap: {} classical and {} \
+         quantum, each next to its regime. The unique-decoding column is the floor that needs no list-decoding theorem: {} \
+         classical and {} quantum. In both theorem regimes the query and grinding term sets the figure; every other term is \
+         above {}, so the challenge field does not bind.\n",
+        b(row.capped(Regime::JohnsonBciks20)),
+        b(row.quantum(Regime::JohnsonBciks20)),
+        b(row.capped(Regime::UniqueDecoding)),
+        b(row.quantum(Regime::UniqueDecoding)),
+        b(others),
+    );
+}
+
 fn hash_section(out: &mut String) {
     let _ = writeln!(out, "## Hash-collision lines\n");
     let _ = writeln!(
@@ -430,12 +512,15 @@ pub fn document() -> String {
     let v2 = params::v2_profiles();
     let v1_rows: Vec<Row> = v1.iter().map(|p| Row::new(p, p.sampler)).collect();
     let v2_rows: Vec<Row> = v2.iter().map(|p| Row::new(p, p.sampler)).collect();
+    let v61 = params::profile_v61();
+    let v61_row = Row::new(&v61, v61.sampler);
 
     let mut out = String::from(PREAMBLE);
     out.push('\n');
     sampler_section(&mut out, &v1);
     v1_summary(&mut out, &v1_rows);
     v2_summary(&mut out, &v2_rows);
+    v61_summary(&mut out, &v61_row);
     hash_section(&mut out);
     blinding_section(&mut out);
     let _ = writeln!(out, "## Every error term\n");
@@ -450,6 +535,7 @@ pub fn document() -> String {
     for row in &v2_rows {
         term_table(&mut out, &format!("{} {} (v2 candidate)", row.p.label, row.p.name), row);
     }
+    term_table(&mut out, &format!("{} {} (the V1 envelopes)", v61_row.p.label, v61_row.p.name), &v61_row);
     published_section(&mut out);
     out
 }
