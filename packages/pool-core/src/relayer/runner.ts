@@ -26,6 +26,7 @@ import type { KeyValueStore } from '../vault';
 import { CHUNKS_FULL, holdsPayload, isWritten, RESUME_MIN_SLOTS, trustedReceipts, writtenChunks, type ResumeState } from './resume';
 import { FRAGMENTS } from '../constants';
 import { MAX_POOL_PRIORITY_FEE_LAMPORTS } from './guards';
+import { assertPriorityFee } from './priorityFee';
 import { pdas } from '../chain/ix';
 import type { OperatorPool } from './operatorPool';
 
@@ -148,6 +149,7 @@ export interface ChainRunnerConfig {
    * run2 relayer review (2026-11-09): the most priority fee one flow's pool transactions may cost in all (lamports,
    * ceil(P_CULIM x P_CUPRICE / 1,000,000) each; default guards.ts MAX_POOL_PRIORITY_FEE_LAMPORTS). P_CUPRICE has no
    * bound on chain and comes from an RPC read: past this the pool transaction is not sent and the flow is cut.
+   * Audit 2026-12-04 (R-1): also the most priority fee any one transaction the runner signs may carry.
    */
   maxPriorityFeeLamports?: bigint;
   /** test hook: the longest wait of priorPool (default JOURNAL_WAIT_MS) and its poll interval (default 1,000 ms) */
@@ -208,6 +210,9 @@ export interface BufferBook {
 
 export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & BufferBook & { sent: Map<string, number>; warm?: () => Promise<void>; closeSpare?: () => Promise<void> } {
   if (cfg.rpcs.length === 0) throw new Error('at least one RPC endpoint');
+  // audit 2026-12-04 (R-1, item 3): no transaction this key signs may carry more priority fee than one whole flow's
+  // pool transactions may (relayer/priorityFee.ts); the pool transaction's own count below stays the tighter one
+  const txFeeCeiling = cfg.maxPriorityFeeLamports ?? MAX_POOL_PRIORITY_FEE_LAMPORTS;
   const sent = new Map<string, number>(); // per endpoint name: transactions sent (fan-out record, no client data)
   let rr = 0;
   // one recent blockhash for many transactions (WP10b): one RPC read per flow instead of one per transaction
@@ -325,6 +330,7 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
   }
   async function sendV0Any(ixs: TransactionInstruction[], rpc: RpcLike, alt: AddressLookupTableAccount, level?: 'processed' | 'confirmed', landed?: () => Promise<boolean>, onBuilt?: OnBuilt): Promise<string> {
     return robust(async () => {
+      assertPriorityFee(ixs, txFeeCeiling);
       const lt = await life();
       const msg = new TransactionMessage({ payerKey: cfg.signer.publicKey, recentBlockhash: lt.blockhash, instructions: ixs }).compileToV0Message([alt]);
       const tx = new VersionedTransaction(msg);
@@ -341,6 +347,7 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
   async function wireOf(given: TransactionInstruction[], extra: Keypair[]): Promise<Built> {
     // privacy-2026-11 fix 8: each non-pool kind with its fixed compute limit (chain/cuLimits.ts); the rest as given
     const ixs = withCuLimit(given);
+    assertPriorityFee(ixs, txFeeCeiling);
     const lt = await life();
     // legacy when it fits (the mirror reads pool transactions with the stock decoders), v1 otherwise (the 3,840-byte chunks).
     // perf-2026-10-10: instruction data past the 1,232-byte packet can never fit, so it skips the legacy attempt: web3.js

@@ -82,7 +82,7 @@ describe('migration request and the relayer checks', () => {
     const m3 = await request(1_000_000_000n);
     expect(checkMigration(m3, relayer, 2n, new Set([Buffer.from(m3.args.nullifier).toString('hex')]))).toContain('nullifier');
   });
-  it('audit 2026-12-04 R-1: refuses an upload that sets a compute unit price, one that requests units with a fee, and one made of ComputeBudget instructions alone; the prover's own limit instruction passes', async () => {
+  it('audit 2026-12-04 R-1: refuses an upload that sets a compute unit price, one that requests units with a fee, and one made of ComputeBudget instructions alone; the limit instruction the prover writes passes', async () => {
     // what the attack sent: no verifier instruction, a limit and a price, so the fee the relayer pays is the sender's choice
     const burn = await request(1_000_000_000n);
     burn.uploads = [new Transaction({ feePayer: relayer, blockhash: '11111111111111111111111111111111', lastValidBlockHeight: 0 }).add(

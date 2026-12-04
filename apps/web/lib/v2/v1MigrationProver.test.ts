@@ -55,3 +55,23 @@ describe('the migration uploads close a stale C7 buffer only when one exists (WP
     expect(asked).toEqual([none.proofBuffer.toBase58(), none.proofBuffer.toBase58()]);
   });
 });
+
+describe('audit 2026-12-04 R-1: the upload batch the prover writes still passes the relayer checks', () => {
+  it('fresh or after a stale buffer, with and without resizes: one verifier instruction in each upload, no ComputeBudget but the limit, through the request round trip', async () => {
+    const { migrationUploads } = await import('./v1MigrationProver');
+    const { checkMigration, decodeMigration, encodeMigration } = await import('@protocol-01/pool-core/migrate');
+    const relayer = Keypair.generate().publicKey;
+    // 3,000 bytes fit the first allocation; 60,000 need resizes (MAX_INIT_SIZE 10,240 in lib/privacy/pool/stark.ts)
+    for (const size of [3_000, 60_000]) {
+      for (const stale of [false, true]) {
+        const { transactions, proofBuffer } = migrationUploads({ proofBytes: new Uint8Array(size), publicInputs: [], proofSize: size }, relayer, stale);
+        const m = {
+          pool: { denomination: 1_000_000_000n, pool: Keypair.generate().publicKey, tree: Keypair.generate().publicKey },
+          c7Buffer: proofBuffer, uploads: transactions,
+          args: { nullifier: new Uint8Array(32), merkleRoot: new Uint8Array(32), subtreeRoot: 0n, siblings: [], directions: [], era: 2n, x: new Uint8Array(32) },
+        };
+        expect(checkMigration(decodeMigration(encodeMigration(m)), relayer, 2n, new Set()), `${size} bytes, stale ${stale}`).toEqual([]);
+      }
+    }
+  });
+});
