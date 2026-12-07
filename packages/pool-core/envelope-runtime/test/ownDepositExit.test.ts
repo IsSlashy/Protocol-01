@@ -224,6 +224,16 @@ describe('the own-deposit withdrawal on the simulated pool', () => {
     expect(a.events.some(e => e.kind === 'proofStarted' || e.kind === 'transactionSent')).toBe(false);
     a.wal.connect(me);
 
+    // the rule is asked again at every check, from the vault of that moment: a planned withdrawal whose note no longer
+    // reads as an own deposit is held before any proof starts
+    const stale = a.wal.planPayment({ to, amountLamports: amount, envelopeNoteId: n2.id, confirmOwnDepositExit: true });
+    expect(stale.guard.verdict).toBe('send');
+    const entry = a.wal.vault().get(n2.id)!;
+    entry.data.address = second; // the note now reads as deposited by another wallet than the destination
+    await expect(a.wal.prepare(stale)).rejects.toMatchObject({ name: 'GuardHoldError' });
+    entry.data.address = me;
+    expect(a.events.some(e => e.kind === 'proofStarted' || e.kind === 'transactionSent')).toBe(false);
+
     // it leaves: one whole note, to the connected wallet
     await a.wal.vault().restoreTest();
     await a.wal.send(await a.wal.prepare(plan), { waitLandingMs: 15_000 });
