@@ -26,6 +26,7 @@ import type {
 import { scheduleSend } from "@/envelope-runtime/lib/pay-v2/scheduled";
 import type { ChosenMedium, MediumTarget } from "@/envelope-runtime/lib/v2/live/backupMedia";
 import type { RawStore } from "@/envelope-runtime/lib/v2/live/idbStore";
+import { assertWordsFirst } from "@/lib/pay-v2/wordsFirst";
 
 export { meteredMirror, timedFetch, STALL_MS, MIRROR_TIMEOUT_MS, type SyncMeter } from "@protocol-01/pool-core/envelope/easy";
 
@@ -546,8 +547,9 @@ export async function liveWallet(o: {
       },
       createRequest: (x) => core.createRequest(x),
       depositStatus: signature => core.depositStatus(signature),
-      deposit: (door: bigint, signer: DepositSigner, o?: { chain?: string; expectedFee?: bigint | null }) => o ? core.deposit(door, signer, o) : core.deposit(door, signer),
-      depositMany: (doors: bigint[], signer: DepositSigner) => core.depositMany(doors, signer),
+      // W-7 (audit 2026-12-04, founder 2026-12-07): no deposit before the 24 words are noted (lib/pay-v2/wordsFirst.ts)
+      deposit: async (door: bigint, signer: DepositSigner, o?: { chain?: string; expectedFee?: bigint | null }) => { assertWordsFirst(plug); return o ? core.deposit(door, signer, o) : core.deposit(door, signer); },
+      depositMany: async (doors: bigint[], signer: DepositSigner) => { assertWordsFirst(plug); return core.depositMany(doors, signer); },
       planPaymentTopUp: (x: { amountLamports: bigint; oneDoor?: boolean; maxDoorSum?: bigint }) => core.planPaymentTopUp(x),
       oneDoorReach: () => core.oneDoorReach(),
       moveAmount: () => core.moveAmount(),

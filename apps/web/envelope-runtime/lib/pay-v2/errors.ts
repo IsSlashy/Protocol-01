@@ -17,6 +17,8 @@ const CODES: Record<string, string> = {
   // phase 1c (founder, production 2026-10-07): every other refusal code of the core, so no screen falls back to its
   // generic line for a refusal it can explain (lib test v2BackupBlock lists them from pool-core)
   backup: "backup",
+  // W-7 (audit 2026-12-04): a deposit asked before the 24 words are noted (lib/pay-v2/wordsFirst.ts)
+  "words-first": "wordsFirst",
   migrate: "migrate",
   cancelled: "cancelled",
   "ask-user": "askUser",

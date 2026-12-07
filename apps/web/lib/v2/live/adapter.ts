@@ -24,6 +24,7 @@ import type {
 import { scheduleSend } from "@/lib/pay-v2/scheduled";
 import type { ChosenMedium, MediumTarget } from "./backupMedia";
 import type { RawStore } from "./idbStore";
+import { assertWordsFirst } from "@/lib/pay-v2/wordsFirst";
 
 export { meteredMirror, timedFetch, STALL_MS, MIRROR_TIMEOUT_MS, type SyncMeter } from "@protocol-01/pool-core/easy";
 
@@ -519,8 +520,9 @@ export async function liveWallet(o: {
         });
       },
       createRequest: (x) => core.createRequest(x),
-      deposit: (door: bigint, signer: DepositSigner, o?: { chain?: string }) => (o?.chain ? core.deposit(door, signer, { chain: o.chain }) : core.deposit(door, signer)),
-      depositMany: (doors: bigint[], signer: DepositSigner) => core.depositMany(doors, signer),
+      // W-7 (audit 2026-12-04, founder 2026-12-07): no deposit before the 24 words are noted (lib/pay-v2/wordsFirst.ts)
+      deposit: async (door: bigint, signer: DepositSigner, o?: { chain?: string }) => { assertWordsFirst(plug); return o?.chain ? core.deposit(door, signer, { chain: o.chain }) : core.deposit(door, signer); },
+      depositMany: async (doors: bigint[], signer: DepositSigner) => { assertWordsFirst(plug); return core.depositMany(doors, signer); },
       planPaymentTopUp: (x: { amountLamports: bigint; oneDoor?: boolean }) => core.planPaymentTopUp(x),
       oneDoorReach: () => core.oneDoorReach(),
       twoDoorReach: () => core.twoDoorReach(),

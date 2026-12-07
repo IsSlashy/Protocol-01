@@ -166,6 +166,10 @@ describe('a dump of the browser storage without the wallet names nothing (B1)', 
     const v = A.live.view();
     await A.live.sync();
     const from = S.depositor();
+    // W-7 (audit 2026-12-04, founder 2026-12-07): the adapter refuses a deposit until the 24 words are noted
+    await expect(v.deposit(SOL, from)).rejects.toMatchObject({ code: 'words-first' });
+    await expect(v.depositMany!([SOL], from)).rejects.toMatchObject({ code: 'words-first' });
+    await A.pb.markWordsNoted();
     await v.deposit(SOL, from);
     S.mature();
     await A.live.sync();
