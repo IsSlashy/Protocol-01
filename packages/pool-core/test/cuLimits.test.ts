@@ -198,7 +198,7 @@ describe('privacy-2026-11 fix 8: compute limits of the non-pool transactions', (
       'lease+vp_reserve': 340_000, // 119,700 + (97 + 29) tries = 308,700, + 10 % (292,000 before)
       release_lease: 22_000, // 18,400 + 3,000
       close_per_flow: 21_000, // 17,300 + 3,000
-      vp_expire_reservation: 55_000, // 6,400 + 29 tries = 49,900, + 10 % (10,000 before: ran out on 5oHDaf)
+      vp_expire_reservation: 56_000, // 7,000 + 29 tries = 50,500, + 10 % (base 6,400 before the quiet-time check of P-2, 2026-12-07)
       verify_fragment: 1_038_000, // 943,200 + 10 %: 1,037,520
       verify_phase2_part: 1_038_000, // 942,800 + 10 %: 1,037,080
       aggregate_receipts: 76_000, // 25,200 + 29 tries = 68,700, + 10 %
