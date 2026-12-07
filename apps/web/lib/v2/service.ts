@@ -11,7 +11,7 @@
 import bs58 from 'bs58';
 import { Keypair, PublicKey } from '@solana/web3.js';
 import { budgetFromEnv, createService, PER_FLOW_BUFFER_RENT, type Service } from '@protocol-01/pool-core/relayer/service';
-import { createGateway, type Gateway } from '@protocol-01/pool-core/ohttp';
+import { createGateway, type Gateway, type GatewayKem } from '@protocol-01/pool-core/ohttp';
 import { randomBytes } from 'node:crypto';
 
 let svc: Service | null | undefined;
@@ -47,11 +47,21 @@ export function clientIp(h: Headers): string {
 
 let gw: Promise<Gateway | null> | undefined;
 
+/** The KEM a P01_V2_OHTTP_KEM value names, or null when it names none this code runs. */
+export function v2GatewayKem(v: string | undefined): GatewayKem | null {
+  const t = v?.trim().toLowerCase() ?? '';
+  return t === '' || t === 'x25519' ? 'x25519' : t === 'hybrid' ? 'hybrid' : null;
+}
+
 /** The OHTTP gateway of this deployment, or null when P01_V2_OHTTP_SECRET_KEY is not set. */
 export function v2Gateway(): Promise<Gateway | null> {
   if (gw !== undefined) return gw;
   const hex = process.env.P01_V2_OHTTP_SECRET_KEY?.trim() ?? '';
   if (!/^[0-9a-fA-F]{64}$/.test(hex)) return (gw = Promise.resolve(null));
-  gw = createGateway({ keyId: Number(process.env.P01_V2_OHTTP_KEY_ID ?? '1') & 0xff, secretKey: Uint8Array.from(Buffer.from(hex, 'hex')), randomBytes: (n) => new Uint8Array(randomBytes(n)) }).catch(() => null);
+  // D1 (2026-12-07): P01_V2_OHTTP_KEM names the key's KEM, x25519 (unset: what ran before) or hybrid. An unknown name
+  // leaves the gateway off: a typing mistake must not fall back to the classical KEM in silence.
+  const kem = v2GatewayKem(process.env.P01_V2_OHTTP_KEM);
+  if (!kem) return (gw = Promise.resolve(null));
+  gw = createGateway({ keyId: Number(process.env.P01_V2_OHTTP_KEY_ID ?? '1') & 0xff, secretKey: Uint8Array.from(Buffer.from(hex, 'hex')), kem, randomBytes: (n) => new Uint8Array(randomBytes(n)) }).catch(() => null);
   return gw;
 }

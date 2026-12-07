@@ -19,8 +19,12 @@ export const dynamic = 'force-dynamic';
 // fix-2026-10-11 D1: above the forward timeout of its gateway call, so the route answers before it ends
 export const maxDuration = 90;
 
-/** a sealed read: the inner request padded to 2 KiB units, so far under this */
-const MAX_BODY = 66_000;
+/**
+ * a sealed read: the inner request padded to 2 KiB units, so far under this. D1 (2026-12-07): the hybrid suite's
+ * encapsulated key is 1,120 bytes where X25519's is 32, so the bound grows by those 1,088 bytes and the largest inner
+ * request it lets through (32 units) stays what it was.
+ */
+const MAX_BODY = 66_000 + 1_088;
 const limiter = createRelayLimiter({ perMinute: Number(process.env.P01_V2_READ_PER_IP_MINUTE ?? '') || 600 });
 const guard = createReadGuard({
   // audit 2026-12-04 (W-5): weighted calls, a batch counts each call (pool-core server/read.ts readWeight)
