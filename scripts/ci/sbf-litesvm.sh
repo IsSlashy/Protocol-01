@@ -28,6 +28,8 @@
 #                       removes its cargo fingerprints after a failed build or a build it did not make
 #                       (build_one, the overflow-checks stamp)
 #   P01_SBF_LOG_DIR     per-suite logs             (default target/sbf-litesvm/logs)
+#   P01_SBF_ARCH        the SBPF version every program is built for (cargo-build-sbf --arch: v0 to v4); unset = the
+#                       tool's default (v0). Devnet refused new v0 deployments on 2026-12-03: deploys need v3
 #   P01_SBF_BIN         a directory holding cargo-build-sbf, used instead of the
 #                       install Anchor.toml pins (its --version is still checked)
 #   CARGO_TARGET_DIR    cargo target dir of the host test builds
@@ -190,7 +192,7 @@ build_one() {
   fi
   rm -f "$stamp"
   if ! CARGO_TARGET_DIR="$(native "$SBF_TARGET")" cargo-build-sbf \
-    --manifest-path "$manifest" --sbf-out-dir "$(native "$OUT")" "${args[@]}" > "$blog" 2>&1; then
+    --manifest-path "$manifest" --sbf-out-dir "$(native "$OUT")" ${P01_SBF_ARCH:+--arch "$P01_SBF_ARCH"} "${args[@]}" > "$blog" 2>&1; then
     tail -n 40 "$blog" >&2
     die "cargo-build-sbf failed for $manifest (log: $blog)"
   fi

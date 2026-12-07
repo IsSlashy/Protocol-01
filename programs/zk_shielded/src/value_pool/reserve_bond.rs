@@ -1,6 +1,6 @@
 //! The bond of a nullifier reservation that grows with each unused reservation (audit 2026-12-04 P-2, founder
-//! decision 2026-12-07 "caution qui double"). NOT WIRED: `mod.rs` does not declare this module and `reserve.rs` does
-//! not call it. Pure arithmetic, pinned by host tests before any lamport path depends on it.
+//! decision 2026-12-07 "caution qui double"). Wired since 2026-12-07: `reserve.rs` reads it in `one` (the bond a
+//! takeover must post) and in `expire` (the close waits for the quiet time). Pure arithmetic, pinned by host tests.
 //!
 //! The defect: anyone who learns a nullifier can reserve it with no proof. A reservation that is never consumed
 //! expires after W slots and forfeits a flat bond, and the same stranger can reserve again at once. The note stays

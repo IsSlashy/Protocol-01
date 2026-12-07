@@ -22,6 +22,9 @@ type Ai<'info> = AccountInfo<'info>;
 pub mod migrate;
 #[path = "reserve.rs"]
 pub mod reserve;
+/// P-2 (audit 2026-12-04): the growing bond of a nullifier reservation, pure arithmetic
+#[path = "reserve_bond.rs"]
+pub mod reserve_bond;
 #[path = "fee_reserve.rs"]
 pub mod fee_reserve;
 

@@ -6,7 +6,8 @@
 //! (it then outlives every proof valid when it was made), its bond goes to the
 //! fee pot and its rent back to its payer. A third party who learns a
 //! nullifier can only reserve it once the owner's reservation has expired,
-//! and each such block costs it the bond.
+//! and each such block costs it the bond, which doubles with each unused
+//! reservation of the same nullifier in a row (reserve_bond.rs, audit P-2).
 //!
 //! Account: PDA [S_RES, era u64le, nf value], RES_SIZE bytes (mod.rs layout).
 
@@ -67,6 +68,7 @@ fn one<'info>(signer: &Ai<'info>, pot: &Ai<'info>, system: &Ai<'info>, res: &Ai<
     let era_b = era.to_le_bytes();
     let seeds: [&[u8]; 3] = [S_RES, &era_b, nf];
     let fresh = res.owner == &system_program::ID && res.data_len() == 0;
+    let mut next_strikes: u8 = 0;
     let bump = if fresh {
         create_pda(signer, res, system, &seeds, RES_SIZE)?;
         pda(&seeds).1
@@ -78,7 +80,15 @@ fn one<'info>(signer: &Ai<'info>, pot: &Ai<'info>, system: &Ai<'info>, res: &Ai<
             (stored_key(&d, R_PAYER), rd(&d, R_EXPIRY), rd(&d, R_BOND), d[R_BUMP])
         };
         res_seeds_ok(res, era, nf, bump)?;
-        require!(now > expiry, VpError::Reserved);
+        // P-2 (audit 2026-12-04): each reservation of this nullifier that ended unused doubles the next bond
+        // (reserve_bond.rs); a live reservation is never taken over
+        let strikes = res.try_borrow_data()?[reserve_bond::R_STRIKES];
+        next_strikes = match reserve_bond::takeover_strikes(strikes, expiry, w, now) {
+            Ok(s) => s,
+            Err(reserve_bond::BondErr::Live) => return err!(VpError::Reserved),
+            Err(reserve_bond::BondErr::Overflow) => return err!(VpError::Window),
+        };
+        let new_bond = reserve_bond::bond_for(next_strikes);
         require!(prev.key == &payer, VpError::Reservation);
         // the new payer's rent and bond first (a CPI), then the direct moves: a CPI after a direct move to an
         // account outside it is refused by the runtime as an unbalanced instruction
@@ -87,11 +97,11 @@ fn one<'info>(signer: &Ai<'info>, pot: &Ai<'info>, system: &Ai<'info>, res: &Ai<
             // its own expired reservation (a flow of this submitter cut by the network, the payment retried): the
             // rent stays in place, a new bond replaces the one forfeited to the pot. Moving the rent out and back
             // through the same account named twice was refused by the runtime (UnbalancedInstruction, WP10c tests)
-            pay(signer, res, system, RES_BOND_LAMPORTS)?;
+            pay(signer, res, system, new_bond)?;
             move_lamports(res, pot, bond)?;
             add_surplus(pot, bond)?;
         } else {
-            pay(signer, res, system, rent(RES_SIZE)? + RES_BOND_LAMPORTS)?;
+            pay(signer, res, system, rent(RES_SIZE)?.checked_add(new_bond).ok_or(error!(VpError::Floor))?)?;
             move_lamports(res, pot, bond)?;
             add_surplus(pot, bond)?;
             move_lamports(res, prev, held.checked_sub(bond).ok_or(error!(VpError::Floor))?)?;
@@ -107,8 +117,9 @@ fn one<'info>(signer: &Ai<'info>, pot: &Ai<'info>, system: &Ai<'info>, res: &Ai<
     wr(&mut d, 8, era);
     d[R_PAYER..R_PAYER + 32].copy_from_slice(signer.key.as_ref());
     wr(&mut d, R_EXPIRY, now.checked_add(w).ok_or(error!(VpError::Window))?);
-    wr(&mut d, R_BOND, RES_BOND_LAMPORTS);
+    wr(&mut d, R_BOND, reserve_bond::bond_for(next_strikes));
     d[R_BUMP] = bump;
+    d[reserve_bond::R_STRIKES] = next_strikes;
     Ok(())
 }
 
@@ -124,7 +135,11 @@ pub fn expire<'info>(_signer: &Ai<'info>, rem: &[Ai<'info>]) -> Result<()> {
         let d = res.try_borrow_data()?;
         (stored_key(&d, R_PAYER), rd(&d, R_EXPIRY), rd(&d, R_BOND))
     };
-    require!(Clock::get()?.slot > expiry, VpError::Reservation);
+    // P-2: the close waits for the end of the quiet time after the expiry, so closing and reserving again never
+    // wipes the strikes of a nullifier that is being blocked (reserve_bond.rs)
+    let w = rd_params(&config.try_borrow_data()?, C_P)[P_W];
+    let closable = reserve_bond::may_close(expiry, w, Clock::get()?.slot).map_err(|_| error!(VpError::Window))?;
+    require!(closable, VpError::Reservation);
     require!(payer.key == &who, VpError::Reservation);
     move_lamports(res, pot, bond)?;
     add_surplus(pot, bond)?;
@@ -160,6 +175,16 @@ fn consumable(signer: &Ai, res: &Ai, era: u64, nf: &[u8; 32]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// P-2: the bond arithmetic and the account layout agree: the base bond is the one mod.rs names, and the strikes
+    /// byte is padding of the reservation account, after the bump.
+    #[test]
+    fn bond_base_and_strikes_byte_match_the_account_layout() {
+        assert_eq!(reserve_bond::BOND_BASE, RES_BOND_LAMPORTS);
+        assert_eq!(reserve_bond::bond_for(0), RES_BOND_LAMPORTS);
+        assert!(reserve_bond::R_STRIKES > R_BUMP && reserve_bond::R_STRIKES < RES_SIZE);
+        assert!(reserve_bond::R_STRIKES >= R_BOND + 8);
+    }
 
     fn res_data(era: u64, nf: &[u8; 32], payer: &Pubkey) -> (Pubkey, Vec<u8>) {
         let (k, bump) = Pubkey::find_program_address(&[S_RES, &era.to_le_bytes(), nf], &crate::ID);
