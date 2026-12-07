@@ -24,6 +24,8 @@ export interface GuardVerdict {
   youngNote: boolean;
   /** point 82: a send whose crowd is small leaves anyway; the screen shows the short notice */
   notice?: boolean;
+  /** founder 2026-12-07: the core reached this verdict on the confirmed own-deposit withdrawal path (pool-core ownDepositExit.ts) */
+  ownDepositExit?: boolean;
 }
 
 export interface Route {
@@ -68,6 +70,8 @@ export interface PaymentPlan {
   dilution?: { pieces: bigint[]; kept: bigint; total: bigint; topUp: bigint; noOtherBalance: boolean };
   /** WP10d point 59 (warn only): the requester could link this payment by time to a deposit made after the request */
   requestTime?: { ownDepositsAfter: number; othersSince: number; threshold: number };
+  /** founder 2026-12-07: planned as the confirmed withdrawal of the user's own deposit to their own wallet */
+  ownDepositExit?: true;
 }
 
 export interface PreparedPayment {
@@ -114,7 +118,7 @@ export interface BalanceView {
   totalLamports: bigint;
   v1: { notes: { id: string; lamports: bigint }[]; lamports: bigint };
   // secondsLeftMin (fix/maturity-display 2026-10-15): the earliest case when the wait is shown as a range
-  v2: { ready: bigint; readyFeeReserve?: bigint; envelopes?: { id: string; faceSol: number; feeReserve: bigint }[]; maturing: { id: string; v: bigint; feeReserve?: bigint; secondsLeft: number; secondsLeftMin?: number; crowd: number }[]; lamports: bigint };
+  v2: { ready: bigint; readyFeeReserve?: bigint; envelopes?: { id: string; faceSol: number; feeReserve: bigint; ownDepositExit?: true }[]; maturing: { id: string; v: bigint; feeReserve?: bigint; secondsLeft: number; secondsLeftMin?: number; crowd: number }[]; lamports: bigint };
   backup: BackupState;
 }
 
@@ -170,7 +174,7 @@ export type ShortLinkKindView = "address" | "request" | "claim";
 export interface StyxWalletView {
   balance(): BalanceView;
   poolParams(): PoolParamsView;
-  planPayment(o: { to: Payee; amountLamports: bigint; envelopeNoteId?: string; source?: "v2-balance" | "public-wallet" | "v1-note" | "auto" }): PaymentPlan;
+  planPayment(o: { to: Payee; amountLamports: bigint; envelopeNoteId?: string; confirmOwnDepositExit?: boolean; source?: "v2-balance" | "public-wallet" | "v1-note" | "auto" }): PaymentPlan;
   prepare(plan: PaymentPlan, o?: { confirmSelfLink?: boolean; confirmExactExit?: boolean }): Promise<PreparedPayment>;
   /** WP10d point 58, WP10e item 4: withdraw the shifted amount (absent: the screen offers the exact exit after the warning only) */
   exitDiluted?(o: DilutedExitView): Promise<{ pieces: bigint[]; kept: bigint; results: SendResult[] }>;

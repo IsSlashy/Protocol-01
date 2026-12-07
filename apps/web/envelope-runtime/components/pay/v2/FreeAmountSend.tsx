@@ -159,6 +159,9 @@ export default function FreeAmountSend({
     return initialTo && parseRecipient(initialTo)?.kind !== "static" ? false : null;
   });
   const [envelopeNoteId, setEnvelopeNoteId] = useState<string | null>(null);
+  // Founder 2026-12-07: the withdrawal of a note the user deposited themselves to the connected wallet. The button
+  // opens the plain warning; only its confirmation plans the withdrawal (the core's confirmOwnDepositExit).
+  const [ownExit, setOwnExit] = useState<{ noteId: string; confirmed: boolean } | null>(null);
   const [recipientAddress, setRecipientAddress] = useState(initialTo ?? "");
   const [directSent, setDirectSent] = useState(false);
   const [deliveryError, setDeliveryError] = useState(false);
@@ -214,6 +217,13 @@ export default function FreeAmountSend({
   const fixedEnvelope = byLink && envelopeProfile;
   const spendable = balance ? balance.v2.ready + (envelopeProfile ? 0n : balance.v1.lamports) : null;
   const canIssueEnvelope = !!relayReady && envelopeProfileRequested && envelopePool;
+  // the core says which notes are the user's own deposits (balance: ownDepositExit); a received note never shows the button
+  const ownExitNote = fixedEnvelope && canIssueEnvelope && depositSigner && selectedEnvelope?.ownDepositExit ? selectedEnvelope : null;
+  const ownExitOpen = !!ownExitNote && ownExit?.noteId === ownExitNote.id;
+  const ownExitConfirmed = ownExitOpen && !!ownExit?.confirmed;
+  // the whole note leaves: its face and the fees it carries, less the fee this withdrawal spends
+  const ownExitAmount = ownExitNote && params ? BigInt(ownExitNote.faceSol) * 1_000_000_000n + ownExitNote.feeReserve - params.F : null;
+  const ownExitTo = ownExitConfirmed && depositSigner && ownExitAmount !== null ? depositSigner.address : null;
   const address = recipientAddress.trim();
   const direct = useMemo(() => fixedEnvelope ? directRecipient(address) : null, [fixedEnvelope, address]);
   const validAddress = useMemo(() => !!direct || (fixedEnvelope && isRecipientClaimAddress(address)), [direct, fixedEnvelope, address]);
@@ -222,10 +232,11 @@ export default function FreeAmountSend({
   const gross = fixedEnvelope && canIssueEnvelope && envelopeFace !== null && params
     ? safe(() => envelopeAmount(envelopeFace, params, direct ? "direct" : "claim", reserve)) : null;
   const carried = gross !== null && envelopeFace !== null && params ? gross - BigInt(envelopeFace) * 1_000_000_000n - (direct ? 0n : params.F) : 0n;
-  const delivery = fixedEnvelope && validAddress && envelopeFace !== null ? { faceSol: envelopeFace, recipient: direct?.text ?? address } : undefined;
-  const paymentText = fixedEnvelope ? (gross === null ? "" : formatSol(gross)) : amountText;
+  const delivery = !ownExitOpen && fixedEnvelope && validAddress && envelopeFace !== null ? { faceSol: envelopeFace, recipient: direct?.text ?? address } : undefined;
+  const paymentText = ownExitTo && ownExitAmount !== null ? formatSol(ownExitAmount) : fixedEnvelope ? (gross === null ? "" : formatSol(gross)) : amountText;
   const typedRecipient = envelopeProfile && parsed?.kind !== "address" ? null : parsed;
-  const recipient: Payee | null = byLink ? (!params || (fixedEnvelope && !delivery) ? null : direct ?? { kind: "claim" }) : typedRecipient;
+  const recipient: Payee | null = ownExitTo ? { kind: "address", address: ownExitTo }
+    : byLink ? (!params || (fixedEnvelope && !delivery) ? null : direct ?? { kind: "claim" }) : typedRecipient;
   const toAddress = recipient?.kind === "address";
   const limits = {
     cap: fixedEnvelope ? params?.C_note : undefined,
@@ -277,7 +288,7 @@ export default function FreeAmountSend({
 
   // The plan's whole input as one string, so the plan is redone only when the payment itself changes.
   // a running scheduled send carries the payment alone: no second, direct plan once its deposit lands
-  const planKey = check.ok && recipient && !alert && !short && !syncWait && !scheduled && (!envelopeProfile || (canIssueEnvelope && spendable !== null)) ? JSON.stringify({ a: check.lamports.toString(), to: recipient, ...(fixedEnvelope && selectedEnvelope ? { envelopeNoteId: selectedEnvelope.id } : {}) }) : null;
+  const planKey = check.ok && recipient && !alert && !short && !syncWait && !scheduled && (!envelopeProfile || (canIssueEnvelope && spendable !== null)) ? JSON.stringify({ a: check.lamports.toString(), to: recipient, ...(fixedEnvelope && selectedEnvelope ? { envelopeNoteId: selectedEnvelope.id } : {}), ...(ownExitTo ? { own: true } : {}) }) : null;
   const planRequest = useMemo(() => wallet && planKey ? { wallet, planKey, envelopeProfile, guardCheck } : null,
     [wallet, planKey, envelopeProfile, guardCheck]);
   const [assessment, setAssessment] = useState<{
@@ -288,9 +299,9 @@ export default function FreeAmountSend({
   useEffect(() => {
     if (!planRequest) { setAssessment(null); return; }
     const { wallet, planKey, envelopeProfile } = planRequest;
-    const { a, to, envelopeNoteId } = JSON.parse(planKey) as { a: string; to: Payee; envelopeNoteId?: string };
+    const { a, to, envelopeNoteId, own } = JSON.parse(planKey) as { a: string; to: Payee; envelopeNoteId?: string; own?: boolean };
     try {
-      const plan = wallet.planPayment({ to, amountLamports: BigInt(a), source: envelopeProfile ? "v2-balance" : "auto", ...(envelopeNoteId !== undefined ? { envelopeNoteId } : {}) });
+      const plan = wallet.planPayment({ to, amountLamports: BigInt(a), source: envelopeProfile ? "v2-balance" : "auto", ...(envelopeNoteId !== undefined ? { envelopeNoteId } : {}), ...(own === true ? { confirmOwnDepositExit: true } : {}) });
       setAssessment({ request: planRequest, result: { plan } });
     } catch (e) {
       setAssessment({ request: planRequest, result: { error: errorKey(e, "generic") } });
@@ -317,12 +328,17 @@ export default function FreeAmountSend({
   const guard = strictRefusal ?? usable?.guard;
   const verdict = guard?.verdict ?? null;
   // The wallet marks low traffic as advisory for private envelopes. Public withdrawals use its stricter release rules.
+  // Founder 2026-12-07: on the confirmed own-deposit withdrawal the core decides alone. Both the plan and the verdict
+  // must say the path was taken; then the self-link and the amount are notices the warning already stated, and only
+  // the reasons the core still marks as blocking hold it. Anything else keeps every block below.
+  const ownPath = !!usable?.ownDepositExit && guard?.ownDepositExit === true;
   const strictBlocked = !!(envelopeProfile && usable && (strictRefusal || verdict !== "send" ||
-    (toAddress && guard?.notice) || guard?.reasons.some(reason => reason.blocking) || usable.selfLink || usable.exactExit || usable.requestTime));
+    (toAddress && guard?.notice && !ownPath) || guard?.reasons.some(reason => reason.blocking) ||
+    (!ownPath && (usable.selfLink || usable.exactExit || usable.requestTime))));
   const held = verdict === "hold" || strictBlocked;
   const reasons = new Set((guard?.reasons ?? []).filter(r => r.blocking).map(r => guardReasonCopy[r.code] ?? "unknown"));
-  if (usable?.selfLink) reasons.add(usable.selfLink.kind === "funders-unknown" ? "unknownFunders" : "linkedAddress");
-  if (usable?.exactExit) reasons.add("distinctAmount");
+  if (usable?.selfLink && !ownPath) reasons.add(usable.selfLink.kind === "funders-unknown" ? "unknownFunders" : "linkedAddress");
+  if (usable?.exactExit && !ownPath) reasons.add("distinctAmount");
   if (usable?.requestTime) reasons.add("requestTiming");
   if (!reasons.size) reasons.add(verdict === "discreet" ? "projected" : "unknown");
   useEffect(() => {
@@ -339,8 +355,8 @@ export default function FreeAmountSend({
   // built only after the user accepted the plain warning (per payment: a new amount or address asks again)
   const [confirmed, setConfirmed] = useState<{ key: string | null; self: boolean; exact: boolean }>({ key: null, self: false, exact: false });
   const conf = confirmed.key === planKey ? confirmed : { key: planKey, self: false, exact: false };
-  const needSelf = !!usable?.selfLink && !conf.self;
-  const needExact = !needSelf && !!usable?.exactExit && !conf.exact;
+  const needSelf = !ownPath && !!usable?.selfLink && !conf.self;
+  const needExact = !ownPath && !needSelf && !!usable?.exactExit && !conf.exact;
   const blocked = needSelf || needExact;
   const [diluted, setDiluted] = useState<{ n: number; k: number; startsAt: number | null; done: boolean } | null>(null);
 
@@ -461,6 +477,10 @@ export default function FreeAmountSend({
     if (envelopeProfile && !safe(() => {
       const current = wallet.poolParams();
       if (!canIssueEnvelope || !isFixedEnvelopePool(current)) return false;
+      // the own-deposit withdrawal: the plan on screen is the one confirmed (this wallet, the whole note)
+      if (ownExitTo || usable.ownDepositExit) {
+        return !!ownExitTo && usable.ownDepositExit === true && usable.to.kind === "address" && usable.to.address === ownExitTo && usable.amount === ownExitAmount;
+      }
       if (!fixedEnvelope) return usable.to.kind === "address";
       return !!delivery && envelopeAmount(delivery.faceSol, current, direct ? "direct" : "claim", reserve) === usable.amount &&
         (!direct || (usable.to.kind === "static" && usable.to.text === delivery.recipient));
@@ -479,7 +499,7 @@ export default function FreeAmountSend({
     try {
       const result = await wallet.send(prepared, { mode: discreet ? "discreet" : "immediate" });
       sentRef.current = true;
-      finishDelivery(result, usable.amount, delivery);
+      finishDelivery(result, usable.amount, ownExitTo ? undefined : delivery);
     } catch (e) {
       const denial = envelopeProfile && holdFrom(e);
       if (denial) setRefusal({ plan: usable, guard: denial });
@@ -677,6 +697,7 @@ export default function FreeAmountSend({
             setShared(false);
             setAmountText("");
             setEnvelopeNoteId(null);
+            setOwnExit(null);
             setRecipientAddress("");
             setDeliveryError(false);
             setHistoryError(false);
@@ -707,15 +728,39 @@ export default function FreeAmountSend({
       <p className="font-display text-sm text-p01-text">{t("v2.send.title")}</p>
       {!wallet && <p className="text-xs text-p01-text-muted">{t("v2.send.notConnected")}</p>}
       {fixedEnvelope && <div>
-        <EnvelopePicker notes={envelopes} numbers={envelopeNumbers} selected={selectedEnvelope?.id} onSelect={setEnvelopeNoteId} disabled={busy || !canIssueEnvelope} />
+        <EnvelopePicker notes={envelopes} numbers={envelopeNumbers} selected={selectedEnvelope?.id} onSelect={id => { setEnvelopeNoteId(id); setOwnExit(null); }} disabled={busy || !canIssueEnvelope} />
         {canIssueEnvelope && !envelopes.length && <p role="status" className="mt-1 text-xs text-p01-text-muted">
           {t(maturing > 0n ? "v2.send.waitForBalance" : "v2.send.noEnvelope")}
         </p>}
-        {gross !== null && params && <p className="mt-1 text-xs text-p01-text-muted">
+        {ownExitNote && !ownExitOpen && (
+          <button type="button" className="btn-secondary mt-2 w-full" disabled={busy} data-testid="v2-own-deposit-exit"
+            onClick={() => setOwnExit({ noteId: ownExitNote.id, confirmed: false })}>
+            {t("v2.send.ownDepositExitButton")}
+          </button>
+        )}
+        {ownExitOpen && ownExitNote && depositSigner && (
+          <div role={ownExitConfirmed ? "status" : "alertdialog"} aria-labelledby="v2-own-deposit-title" className={`mt-2 ${WARN}`} data-testid="v2-own-deposit-warning">
+            <p id="v2-own-deposit-title" className="font-medium">{t("v2.send.ownDepositExitButton")}</p>
+            <p>{t("v2.send.ownDepositExitWarning")}</p>
+            {ownExitAmount !== null && params && <p className="mt-1 break-all" data-testid="v2-own-deposit-detail">
+              {t("v2.send.ownDepositExitDetail").replace("{amount}", formatSol(ownExitAmount)).replace("{address}", depositSigner.address).replace("{fee}", formatSol(params.F))}
+            </p>}
+            <div className="mt-2 flex flex-wrap gap-2">
+              <button type="button" className="btn-secondary" disabled={busy} onClick={() => setOwnExit(null)} data-testid="v2-own-deposit-cancel">
+                {t("v2.send.ownDepositExitCancel")}
+              </button>
+              {!ownExitConfirmed && <button type="button" className="btn-secondary" disabled={busy || ownExitAmount === null} data-testid="v2-own-deposit-confirm"
+                onClick={() => setOwnExit({ noteId: ownExitNote.id, confirmed: true })}>
+                {t("v2.send.ownDepositExitConfirm")}
+              </button>}
+            </div>
+          </div>
+        )}
+        {!ownExitOpen && gross !== null && params && <p className="mt-1 text-xs text-p01-text-muted">
           {t(carried > 0n ? (direct ? "v2.send.directCarries" : "v2.send.envelopeNetCarries") : direct ? "v2.send.directNet" : "v2.send.envelopeNet")
             .replace("{face}", String(envelopeFace)).replace("{gross}", formatSol(gross)).replace("{fee}", formatSol(params.F)).replace("{carried}", formatSol(carried))}
         </p>}
-        {selectedEnvelope && params && validAddress && <p className="mt-1 text-xs text-p01-text-muted">
+        {!ownExitOpen && selectedEnvelope && params && validAddress && <p className="mt-1 text-xs text-p01-text-muted">
           {t("v2.send.envelopeReserves").replace("{prepaid}", formatSol(selectedEnvelope.feeReserve))
             .replace("{separate}", formatSol((direct ? params.F : 2n * params.F) > selectedEnvelope.feeReserve ? (direct ? params.F : 2n * params.F) - selectedEnvelope.feeReserve : 0n))}
         </p>}
@@ -723,9 +768,9 @@ export default function FreeAmountSend({
           <p role="alert" className={WARN}>{alert ?? t("v2.send.envelopeUnavailable")}</p>}
         <label htmlFor="p01-envelope-recipient" className={LABEL}>{t("v2.send.envelopeRecipient")}</label>
         <input id="p01-envelope-recipient" className={INPUT} value={recipientAddress}
-          disabled={busy || !canIssueEnvelope} onChange={event => setRecipientAddress(event.target.value)}
+          disabled={busy || !canIssueEnvelope || ownExitOpen} onChange={event => setRecipientAddress(event.target.value)}
           spellCheck={false} autoComplete="off" autoCapitalize="off" aria-invalid={!!address && !validAddress} />
-        {address && !validAddress && <p role="alert" className={WARN}>{t("v2.send.envelopeAddressInvalid")}</p>}
+        {!ownExitOpen && address && !validAddress && <p role="alert" className={WARN}>{t("v2.send.envelopeAddressInvalid")}</p>}
       </div>}
       {!fixedEnvelope && <AmountField
         id="p01-v2-amount"
@@ -778,12 +823,12 @@ export default function FreeAmountSend({
             )}
           </>
         )}
-        {(byLink || typedRecipient) && (
+        {!ownExitOpen && (byLink || typedRecipient) && (
           <p className="mt-1.5 text-xs text-p01-text-dim" data-testid="v2-detected">
             {t(byLink ? (direct ? "v2.send.directLabel" : fixedEnvelope ? "v2.send.detectEnvelope" : "v2.send.detectLink") : parsed!.kind === "request" ? "v2.send.detectRequest" : parsed!.kind === "static" ? "v2.send.detectStatic" : "v2.send.detectAddress")}
           </p>
         )}
-        {byLink && !sent && !direct && (
+        {!ownExitOpen && byLink && !sent && !direct && (
           <p className={`mt-1.5 ${WARN}`} data-testid="v2-link-before">
             {t(fixedEnvelope ? "v2.send.envelopeBefore" : "v2.send.linkBefore")}
           </p>
@@ -791,11 +836,11 @@ export default function FreeAmountSend({
         {asked > 0n && !alert && (
           <p className="mt-1.5 text-xs text-p01-text-muted">{t("v2.send.requestAmount").replace("{amount}", formatSol(asked))}</p>
         )}
-        {toAddress && <p className="mt-1.5 text-xs text-p01-text-dim">{t("v2.send.toAddress")}</p>}
+        {toAddress && !ownExitTo && <p className="mt-1.5 text-xs text-p01-text-dim">{t("v2.send.toAddress")}</p>}
         {(byLink || envelopeProfile || !toText.trim() || parsed?.kind === "address") && (
           <button
             type="button"
-            onClick={() => { setEnvelopeNoteId(null); setAsLink(!byLink); }}
+            onClick={() => { setEnvelopeNoteId(null); setOwnExit(null); setAsLink(!byLink); }}
             disabled={busy}
             className="mt-1.5 text-xs text-p01-text-muted underline underline-offset-2 hover:text-p01-cyan disabled:opacity-50"
             data-testid="v2-by-link"
@@ -1033,9 +1078,9 @@ export default function FreeAmountSend({
           {t("v2.send.withdraw")}
         </button>
       ) : (
-        <button type="button" onClick={() => void submit()} disabled={!canSend} aria-busy={sending || undefined} className={PRIMARY}>
+        <button type="button" onClick={() => void submit()} disabled={!canSend} aria-busy={sending || undefined} className={PRIMARY} data-testid={ownExitTo ? "v2-own-deposit-send" : undefined}>
           {sending && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
-          {discreet ? t("v2.send.buttonDiscreet") : t("v2.send.button")}
+          {ownExitTo ? t("v2.send.ownDepositExitButton") : discreet ? t("v2.send.buttonDiscreet") : t("v2.send.button")}
         </button>
       )}
       {running && <p className="text-xs text-p01-text-dim">{t("v2.schedule.keepOpen")}</p>}

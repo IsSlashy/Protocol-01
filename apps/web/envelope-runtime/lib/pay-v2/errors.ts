@@ -114,6 +114,7 @@ export function errorKey(e: unknown, fallback: ErrorScreen): string {
   if (code === "envelope-schedule") return "v2.send.envelopeSchedule";
   if (code === "envelope-note") return "v2.send.selectedNoteUnavailable";
   if (code === "envelope-fee") return "v2.send.separateFeesNeeded";
+  if (code === "own-deposit-exit") return "v2.send.ownDepositExitRefused";
   // the core's guard refusal carries a name, not a code (core.ts GuardHoldError)
   if (!code && typeof e === "object" && e !== null && (e as { name?: unknown }).name === "GuardHoldError") return "v2.errors.hold";
   return `v2.errors.${(code && CODES[code]) || fallback}`;
