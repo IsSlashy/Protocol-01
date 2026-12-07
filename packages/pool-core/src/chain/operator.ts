@@ -89,12 +89,42 @@ export function vpExpireReservation(signer: PublicKey, era: bigint, res: PublicK
   });
 }
 
-export interface ReservationState { payer: PublicKey; expiry: bigint; bond: bigint; era: bigint }
+/**
+ * P-2 (audit 2026-12-04, zk_shielded value_pool/reserve_bond.rs): the bond of a reservation doubles with each
+ * reservation of its nullifier that ended unused (its strikes, one byte of the account), up to RES_STRIKE_CAP
+ * doublings. The account keeps its strikes for RES_QUIET_WINDOWS proof windows after its expiry and cannot be closed
+ * before; a takeover inside that time adds a strike, a takeover after it starts again from the base bond.
+ */
+export const RES_STRIKES_AT = 65;
+export const RES_STRIKE_CAP = 10;
+export const RES_QUIET_WINDOWS = 16n;
+/** the largest bond the program can ask for one nullifier */
+export const RES_BOND_MAX = RES_BOND << BigInt(RES_STRIKE_CAP);
+/** reserve_bond.rs bond_for */
+export function resBondFor(strikes: number): bigint {
+  if (!Number.isInteger(strikes) || strikes < 0 || strikes > 255) throw new Error('strikes: one byte');
+  return RES_BOND << BigInt(Math.min(strikes, RES_STRIKE_CAP));
+}
+/** reserve_bond.rs quiet_end: the last slot at which the account still keeps its strikes (w = the proof window) */
+export function resQuietEnd(expiry: bigint, w: bigint): bigint {
+  return expiry + RES_QUIET_WINDOWS * w;
+}
+/**
+ * The bond the takeover of an expired reservation must post at slot `now`. Without the window `w` the answer is the
+ * larger of the two cases (still inside the quiet time), so a caller that caps the bond never pays more than it read.
+ */
+export function takeoverBond(x: { expiry: bigint; strikes: number }, now: bigint, w?: bigint): bigint {
+  if (now <= x.expiry) throw new Error('reservation still live');
+  if (w !== undefined && now > resQuietEnd(x.expiry, w)) return RES_BOND;
+  return resBondFor(Math.min(x.strikes + 1, 255));
+}
+
+export interface ReservationState { payer: PublicKey; expiry: bigint; bond: bigint; era: bigint; strikes: number }
 /** decode a reservation account (null when it is not one) */
 export function decodeReservation(data: Uint8Array): ReservationState | null {
   if (data.length !== RES_BYTES || new TextDecoder().decode(data.slice(0, 7)) !== 'P1V2RES' || data[7] !== 0) return null;
   const dv = new DataView(data.buffer, data.byteOffset, data.byteLength);
-  return { era: dv.getBigUint64(8, true), payer: new PublicKey(data.slice(16, 48)), expiry: dv.getBigUint64(48, true), bond: dv.getBigUint64(56, true) };
+  return { era: dv.getBigUint64(8, true), payer: new PublicKey(data.slice(16, 48)), expiry: dv.getBigUint64(48, true), bond: dv.getBigUint64(56, true), strikes: data[RES_STRIKES_AT] };
 }
 
 export interface LeaseState { leased: boolean; lessee: PublicKey; nonce: bigint; bond: bigint; expiry: bigint }

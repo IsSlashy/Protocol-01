@@ -19,7 +19,7 @@ import type { MigrationRequest } from '../migrate';
 import { stagePayload, type NfModel } from '../chain/nft';
 import type { Submission } from './submission';
 import type { FlowTransport } from './index';
-import { decodeLease, decodeReservation, LEASE_BOND, leaseBuffer, OPERATOR_LEASE_MAX_SLOTS, releaseLease, RES_BOND, RES_RENT, reservationPda, vpReserve } from '../chain/operator';
+import { decodeLease, decodeReservation, LEASE_BOND, leaseBuffer, OPERATOR_LEASE_MAX_SLOTS, releaseLease, RES_BOND, RES_BOND_MAX, RES_RENT, reservationPda, takeoverBond, vpReserve } from '../chain/operator';
 import { pdas } from '../chain/ix';
 import type { OperatorPool } from './operatorPool';
 
@@ -94,6 +94,16 @@ export interface ChainRunnerConfig {
   account?: (k: PublicKey) => Promise<Uint8Array | null>;
   /** WP10c: the current slot (an expired reservation is taken over) */
   slot?: () => Promise<bigint>;
+  /**
+   * P-2: the proof window W in slots (the pool config), read only when an expired reservation is taken over. With it
+   * the bond of a takeover is exact; without it the larger case is assumed.
+   */
+  window?: () => Promise<bigint>;
+  /**
+   * P-2: the largest bond this key posts for ONE nullifier (default: the program's largest, so no nullifier is refused).
+   * A reservation that asks more stops the flow before any transaction: the bond is lost when the flow does not land.
+   */
+  resBondCeiling?: bigint;
   /** WP10c: a transaction not confirmed after this long is sent again as is (same signature; default 8,000 ms, 0 = never) */
   rebroadcastMs?: number;
   /** WP10c: attempts per transaction when a failure is not a program error (re-signed with a fresh blockhash; default 3) */
@@ -111,7 +121,8 @@ export interface ChainRunnerConfig {
   era?: bigint;
 }
 
-interface Reservations { ix: TransactionInstruction | null; keys: PublicKey[]; landed: () => Promise<boolean> }
+/** out: the lamports the reservation instruction takes from the key (rents and bonds), 0 with no instruction */
+interface Reservations { ix: TransactionInstruction | null; keys: PublicKey[]; landed: () => Promise<boolean>; out: bigint }
 const toHexId = (b: Uint8Array) => Buffer.from(b.subarray(0, 16)).toString('hex');
 
 export interface BufferBook {
@@ -275,21 +286,30 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
       const ds = await Promise.all(keys.map((k) => cfg.account!(k)));
       return ds.every((d) => { const x = d ? decodeReservation(d) : null; return !!x && x.payer.equals(me); });
     };
-    if (!cfg.account) return { ix: vpReserve(me, era, st.nf1, st.nf2), keys, landed };
+    const fresh = RES_RENT + RES_BOND;
+    if (!cfg.account) return { ix: vpReserve(me, era, st.nf1, st.nf2), keys, landed, out: 2n * fresh };
     // speed2-2026-10-15 item 2: the slot is read with the two reservations, not before them (the same decisions after)
     const nowP = cfg.slot ? cfg.slot() : Promise.resolve(0n);
     nowP.catch(() => {});
     const raw = await Promise.all(keys.map((k) => cfg.account!(k)));
     const now = await nowP;
     const cur = raw.map((d) => (d ? decodeReservation(d) : null));
-    if (cur.every((x) => x && x.payer.equals(me) && x.expiry >= tHi)) return { ix: null, keys, landed };
+    if (cur.every((x) => x && x.payer.equals(me) && x.expiry >= tHi)) return { ix: null, keys, landed, out: 0n };
     const prev: [PublicKey?, PublicKey?] = [undefined, undefined];
+    for (const x of cur) if (x && now <= x.expiry) throw new Error(`nullifier reserved until slot ${x.expiry}${x.payer.equals(me) ? ' (by this key, short of t_hi)' : ''}`);
+    // P-2: a takeover posts the bond the account's strikes ask (reserve_bond.rs); read before anything is sent
+    const w = cfg.window && cur.some((x) => x) ? await cfg.window() : undefined;
+    const ceiling = cfg.resBondCeiling ?? RES_BOND_MAX;
+    let out = 0n;
     cur.forEach((x, i) => {
-      if (!x) return;
-      if (now <= x.expiry) throw new Error(`nullifier reserved until slot ${x.expiry}${x.payer.equals(me) ? ' (by this key, short of t_hi)' : ''}`);
+      if (!x) { out += fresh; return; }
+      const bond = takeoverBond(x, now, w);
+      if (bond > ceiling) throw new Error(`nullifier reservation asks a bond of ${bond} lamports, above this relayer's ceiling of ${ceiling}`);
+      // its own expired reservation keeps its rent in place; a stranger's rent goes back to the stranger
+      out += bond + (x.payer.equals(me) ? 0n : RES_RENT);
       prev[i] = x.payer;
     });
-    return { ix: vpReserve(me, era, st.nf1, st.nf2, prev), keys, landed };
+    return { ix: vpReserve(me, era, st.nf1, st.nf2, prev), keys, landed, out };
   }
 
   return {
@@ -431,7 +451,7 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
           const leasedNow = async () => { const x = await leaseOf(buf); return x.leased && x.nonce === n && x.lessee.equals(submitter); };
           await stage('txA', () => send([leaseBuffer(submitter, buf, n, OPERATOR_LEASE_MAX_SLOTS), ...(r.ix ? [r.ix] : [])], [], rpc0, undefined, leasedNow));
           nonce = n;
-          const out = LEASE_BOND + BigInt(cfg.receiptsRentLamports ?? 0) + (r.ix ? 2n * (RES_RENT + RES_BOND) : 0n);
+          const out = LEASE_BOND + BigInt(cfg.receiptsRentLamports ?? 0) + r.out;
           opOut += out;
           held = out;
           const sig = await afterTxA(buf, { record, nonce: n, operator: true }, r.keys);
