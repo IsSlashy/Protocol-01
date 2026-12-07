@@ -127,6 +127,11 @@ export interface ChainRunnerConfig {
    * A reservation that asks more stops the flow before any transaction: the bond is lost when the flow does not land.
    */
   resBondCeiling?: bigint;
+  /**
+   * P-2: asked before anything is sent when the two reservations take more than two rents and two base bonds (the
+   * float a flow is planned with): may the key hold these extra lamports for the life of the flow? false stops it.
+   */
+  canHold?: (extraLamports: bigint) => Promise<boolean>;
   /** WP10c: a transaction not confirmed after this long is sent again as is (same signature; default 8,000 ms, 0 = never) */
   rebroadcastMs?: number;
   /** WP10c: attempts per transaction when a failure is not a program error (re-signed with a fresh blockhash; default 3) */
@@ -430,6 +435,8 @@ export function createChainRunner(cfg: ChainRunnerConfig): FlowTransport & Buffe
       out += bond + (x.payer.equals(me) ? 0n : RES_RENT);
       prev[i] = x.payer;
     });
+    const extra = out - 2n * fresh;
+    if (extra > 0n && cfg.canHold && !(await cfg.canHold(extra))) throw new Error(`nullifier reservation asks ${extra} lamports more than a flow's float, which this relayer cannot hold now`);
     return { ix: vpReserve(me, era, st.nf1, st.nf2, prev), keys, landed, out };
   }
 

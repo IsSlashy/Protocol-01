@@ -38,7 +38,7 @@ function resAccount(payer: PublicKey, expiry: bigint, strikes: number, bond = RE
 const NOW = 100n;
 
 /** `res(me)`: the two reservation accounts of the flow's nullifiers, in order (null = none) */
-function world(o: { res?: (me: PublicKey) => [Uint8Array | null, Uint8Array | null]; window?: bigint; ceiling?: bigint } = {}) {
+function world(o: { res?: (me: PublicKey) => [Uint8Array | null, Uint8Array | null]; window?: bigint; ceiling?: bigint; canHold?: (extra: bigint) => boolean } = {}) {
   const signer = Keypair.generate();
   const buf = Keypair.generate().publicKey;
   const lease = new Uint8Array(104);
@@ -51,6 +51,7 @@ function world(o: { res?: (me: PublicKey) => [Uint8Array | null, Uint8Array | nu
   let windowReads = 0;
   const seen: string[] = [];
   const win = o.window;
+  const hold = o.canHold;
   const rpc: RpcLike = {
     name: 'a',
     latestBlockhash: async () => ({ blockhash: Keypair.generate().publicKey.toBase58(), lastValidBlockHeight: 1_000 }),
@@ -75,6 +76,7 @@ function world(o: { res?: (me: PublicKey) => [Uint8Array | null, Uint8Array | nu
     era: 0n,
     ...(win !== undefined ? { window: async () => { windowReads++; return win; } } : {}),
     ...(o.ceiling !== undefined ? { resBondCeiling: o.ceiling } : {}),
+    ...(hold ? { canHold: async (x: bigint) => hold(x) } : {}),
   });
   const run = () => r.runFlow(sub(), { openNextTree: false, endpoints: [] });
   /** the vp_reserve instruction of tx A: its last two accounts are the previous payers */
@@ -168,6 +170,28 @@ describe('the relayer and the growing bond', () => {
     const at = world({ window: 10n, ceiling: 16_000_000n, res: () => [null, resAccount(stranger, 50n, 3)] });
     await at.run();
     expect(at.sent.length).toBeGreaterThan(0);
+  });
+
+  it('a grown bond the float cannot hold stops the flow before any transaction; the exact extra is asked', async () => {
+    const stranger = Keypair.generate().publicKey;
+    const asked: bigint[] = [];
+    const no = world({ window: 10n, canHold: (x) => { asked.push(x); return false; }, res: () => [resAccount(stranger, 50n, 3), null] });
+    await expect(no.run()).rejects.toThrow(/15000000 lamports more than a flow's float/);
+    expect(no.sent.length).toBe(0);
+    expect(asked).toEqual([15_000_000n]);
+    const yes = world({ window: 10n, canHold: () => true, res: () => [resAccount(stranger, 50n, 3), null] });
+    await yes.run();
+    expect(yes.sent.length).toBeGreaterThan(0);
+  });
+
+  it('a flow at or under its planned float never asks', async () => {
+    const asked: bigint[] = [];
+    const hold = (x: bigint) => { asked.push(x); return false; };
+    await world({ window: 10n, canHold: hold }).run();
+    const stranger = Keypair.generate().publicKey;
+    await world({ window: 2n, canHold: hold, res: () => [resAccount(stranger, 50n, 9), null] }).run();
+    await world({ window: 10n, canHold: hold, res: (me) => [null, resAccount(me, 50n, 0)] }).run();
+    expect(asked).toEqual([]);
   });
 
   it('with no ceiling set, the largest bond of the program is posted and counted', async () => {
