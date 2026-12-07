@@ -110,7 +110,7 @@ describe('privacy-2026-11 fix 8: the relayer non-pool transactions under their l
       if (i % 3 === 0) await run('vp_reserve', [vpReserve(other.publicKey, ERA, a, c, [R.publicKey, R.publicKey])], other, 0, 'taken over');
       else if (i % 3 === 1) await run('vp_reserve', [vpReserve(R.publicKey, ERA, a, c)], R, 0, 'own again');
     }
-    await W.warp(3 * E + 1);
+    await W.warp(3 * E + 1 + 16 * 3 * E); // P-2 (audit 2026-12-04): the close waits for the sixteen quiet windows (W = 3E) after the expiry
     for (const [i, [a, c]] of pairs.entries()) {
       const payer = i % 3 === 0 ? other.publicKey : R.publicKey;
       for (const x of [a, c]) await run('vp_expire_reservation', [vpExpireReservation(R.publicKey, ERA, reservationPda(ERA, x), payer)], R, 0);

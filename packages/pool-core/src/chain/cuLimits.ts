@@ -187,7 +187,9 @@ export const CU_KINDS: Record<string, CuKind> = {
   'lease+vp_reserve': { base: 119_800, tries: TRIES.receiptsReserve + TRIES.config, perShape: true },
   release_lease: { base: 18_400, tries: TRIES.none, perShape: true },
   close_per_flow: { base: 17_300, tries: TRIES.none, perShape: true },
-  vp_expire_reservation: { base: 6_400, tries: TRIES.config },
+  // P-2 (audit 2026-12-04): the close reads the proof window and checks the quiet time; on the SBPF v3 build of
+  // 2026-12-07 (platform-tools v1.56, litesvm, 96 instances, logs v3/lsvm-culimits) 6,756 to 6,948, was 6,392
+  vp_expire_reservation: { base: 7_000, tries: TRIES.config },
   verify_fragment: { base: 943_200, tries: TRIES.none, perShape: true },
   verify_phase2_part: { base: 942_800, tries: TRIES.none, perShape: true },
   aggregate_receipts: { base: 25_200, tries: TRIES.aggregate, perShape: true },
