@@ -6,7 +6,7 @@
 import { PublicKey } from '@solana/web3.js';
 import { concat, fromHex, toHex, u64le } from '../felt';
 import type { NoteHashes } from '../hashes';
-import { sliceRequest, type OwnNote } from '../notes';
+import { depositLeaf, noteLeaf, sliceRequest, type OwnNote } from '../notes';
 import { claimOf, matchRequestRecord, requestAmounts, selfValueOf } from '../records';
 import { changeSecrets, claimSecrets, selfTag } from '../keys';
 import { pkLimbs, type Slot1State } from '../vjs';
@@ -18,6 +18,15 @@ import type { SyncedEvent } from '../sync';
 import type { Vault, VaultEntry } from '../vault';
 
 export const ZERO64 = new Uint8Array(64);
+
+/** Whether a deposit event's leaf is the leaf of its own value, queue sequence and X (asset 0: SOL). */
+export function depositEventIsConsistent(h: NoteHashes, log: { door: bigint; seq: bigint; x: Uint8Array; leaf: Uint8Array }): boolean {
+  try {
+    return toHex(depositLeaf(h, log.door, 0n, log.seq, log.x)) === toHex(log.leaf);
+  } catch {
+    return false; // a field that is not a canonical field element
+  }
+}
 
 export function noteFromEntry(e: VaultEntry): OwnNote | null {
   const d = e.data;
@@ -183,6 +192,11 @@ export async function scanEvents(h: NoteHashes, nk: Uint8Array, vault: Vault, ev
   };
   for (const ev of events) {
     if (ev.kind === 'deposit') {
+      // audit 2026-12-04 W-1: the value, the sequence and the leaf of a deposit event are the mirror's bytes, and the
+      // checkpoint root binds the leaf alone. An event whose leaf is not the one its own value, sequence and X give
+      // is not written: its note would carry a wrong value or a wrong rho for good, and never be spendable here. The
+      // deposit stays awaited, so a window with the true fields writes it later.
+      if (!depositEventIsConsistent(h, ev.log)) continue;
       const found = !byX.has(toHex(ev.log.x)) ? recover?.deposits.get(toHex(ev.log.x)) : undefined;
       if (found && !vault.get(`note:${toHex(ev.log.leaf)}`)) {
         // recoverable mode, from the words alone: the deposit of index i, its secrets derived again
@@ -236,6 +250,13 @@ export async function scanEvents(h: NoteHashes, nk: Uint8Array, vault: Vault, ev
         const own = byCm.get(toHex(cms[j]));
         if (own) {
           const data = { idx: String(idxs[j]), g: String(l.outTree), era: era.toString(), rho: toHex(nfs[j]), s: own.data.r, kind: '0', okind: '0', a: '0', landedAt: String(ev.meta.unixTs), cm: toHex(cms[j]) };
+          // audit 2026-12-04 W-1: the note's rho is the nullifier this event names for its slot, the mirror's bytes.
+          // The leaf of the note with that rho must be the commitment the wallet wrote before the handoff; otherwise
+          // nothing is written and the note stays awaited (a wrong rho would make it unspendable here for good).
+          const cand = noteFromEntry({ ...own, data: { ...own.data, ...data } });
+          let agrees = false;
+          try { agrees = !!cand && toHex(noteLeaf(h, nk, cand)) === toHex(cms[j]); } catch { agrees = false; }
+          if (!agrees) continue;
           await vault.update(own.id, { status: 'confirmed', data });
           await setNf(own.id, noteFromEntry(vault.get(own.id)!)!);
           byCm.delete(toHex(cms[j]));
