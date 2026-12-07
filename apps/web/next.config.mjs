@@ -1,4 +1,5 @@
 import { frameHeaderRules } from "./lib/embed/integratorList.mjs";
+import { pageHeaderRules } from "./lib/security/pageHeaders.mjs";
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
@@ -44,6 +45,9 @@ const nextConfig = {
   async headers() {
     return [
       ...frameHeaderRules(),
+      // W-3 (audit 2026-12-04): no referrer, no type sniffing, unused device features off; the script and connect
+      // policy is sent report-only until its nonce and host list are measured (lib/security/pageHeaders.mjs)
+      ...pageHeaderRules(),
       // The SDK's public loader (packages/styx-sdk): partners pin it with an integrity hash, which a browser checks on a
       // cross-origin script only when it may read it (crossorigin="anonymous").
       {

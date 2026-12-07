@@ -14,6 +14,8 @@ import SuccessBurst from "@/components/pay/SuccessBurst";
 import { AmountField, formatWait, LABEL, PRIMARY, WARN, setupState } from "@/envelope-runtime/components/pay/v2/parts";
 import SetupDialog from "@/envelope-runtime/components/pay/v2/SetupDialog";
 import { FreshBackupButton } from "@/envelope-runtime/components/pay/v2/FreshBackup";
+import WordsBeforeDeposit from "@/envelope-runtime/components/pay/v2/WordsBeforeDeposit";
+import { needsWordsFirst } from "@/lib/pay-v2/wordsFirst";
 import styles from "@/envelope-runtime/components/pay/v2/FreeAmountTopUp.module.css";
 
 /** The smallest door (0.005 SOL): a top-up is a sum of doors, so it is a multiple of this. */
@@ -29,7 +31,7 @@ const STEP = 5_000_000n;
  */
 export default function FreeAmountTopUp({ onBusyChange, onSend }: { onBusyChange?: (busy: boolean) => void; onSend?: () => void }) {
   const t = useT();
-  const { wallet, depositSigner, setup, relayReady } = usePayV2();
+  const { wallet, depositSigner, setup, relayReady, privateBalance } = usePayV2();
   const [amountText, setAmountText] = useState("");
   const [door, setDoor] = useState<bigint | null>(null);
   const amountGroup = useId();
@@ -39,6 +41,8 @@ export default function FreeAmountTopUp({ onBusyChange, onSend }: { onBusyChange
   const [done, setDone] = useState<"classic" | { signature: string | null; funding?: { face: bigint; reserve: bigint } } | null>(null);
   const depositing = useRef(false);
   const [setupOpen, setSetupOpen] = useState(false);
+  // W-7: the 24 words are shown, and must be ticked as written down, before the first deposit
+  const [wordsOpen, setWordsOpen] = useState(false);
   const [backupRefused, setBackupRefused] = useState(false);
 
   // The core's events (a deposit confirmed, a note ready, a payment landed) refresh the balance shown.
@@ -79,6 +83,7 @@ export default function FreeAmountTopUp({ onBusyChange, onSend }: { onBusyChange
   async function deposit() {
     if (!wallet || !depositSigner || !plan || !canDeposit || depositing.current) return;
     if (setup && setupState(setup) !== "ready") return setSetupOpen(true);
+    if (needsWordsFirst(privateBalance)) return setWordsOpen(true);
     depositing.current = true;
     setError(null);
     setBackupRefused(false);
@@ -272,6 +277,7 @@ export default function FreeAmountTopUp({ onBusyChange, onSend }: { onBusyChange
       {error && <p className="text-sm text-p01-red">{error}</p>}
       {error && backupRefused && <FreshBackupButton onDone={() => void deposit()} />}
       {setupOpen && setup && <SetupDialog setup={setup} onClose={() => setSetupOpen(false)} />}
+      {wordsOpen && <WordsBeforeDeposit onClose={() => setWordsOpen(false)} onNoted={() => { setWordsOpen(false); void deposit(); }} />}
     </div>
   );
 }
