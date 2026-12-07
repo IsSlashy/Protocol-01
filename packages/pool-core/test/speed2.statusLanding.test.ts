@@ -4,7 +4,9 @@
  * (LANDING_POLL_MS), the same for every wallet.
  */
 import { describe, expect, it } from 'vitest';
+import { SystemProgram } from '@solana/web3.js';
 import { connectionPoolChain } from '../src/chain/poolChain.js';
+import { ZK_SHIELDED } from '../src/chain/ix.js';
 import { LANDING_POLL_MS } from '../src/wallet/core.js';
 import { concat, toHex, u32le } from '../src/felt.js';
 import { platformCsprng, randomBytes } from '../src/rng.js';
@@ -16,7 +18,8 @@ const rb = (n: number) => randomBytes(platformCsprng, n);
 describe('connectionPoolChain.landingOf: the transaction a status names, checked on the chain', () => {
   const nf1 = rb(32);
   const vjs = (nf: Uint8Array) => concat(new TextEncoder().encode('P1V2VJS'), u32le(0), nf, rb(100));
-  const logs = (ev: Uint8Array) => ['Program x invoke [1]', `Program data: ${Buffer.from(ev).toString('base64')}`, 'Program x success'];
+  // W-2 (audit 2026-12-04): the event is read only inside the frame of the program named here; the pool by default
+  const logs = (ev: Uint8Array, by = ZK_SHIELDED.toBase58()) => [`Program ${by} invoke [1]`, `Program data: ${Buffer.from(ev).toString('base64')}`, `Program ${by} success`];
   const chainWith = (tx: unknown) => connectionPoolChain({ rpcEndpoint: 'https://styx.example/api/v2/read' } as never, 0n, { raw: async (m) => { expect(m).toBe('getTransaction'); return tx; } });
 
   it('its slot when that transaction carries the VJS of this nf1 and no error; null otherwise', async () => {
@@ -24,6 +27,18 @@ describe('connectionPoolChain.landingOf: the transaction a status names, checked
     expect(await chainWith({ slot: 1234, meta: { err: { InstructionError: [0, 'x'] }, logMessages: logs(vjs(nf1)) } }).landingOf!('sig', toHex(nf1))).toBeNull();
     expect(await chainWith({ slot: 1234, meta: { err: null, logMessages: logs(vjs(rb(32))) } }).landingOf!('sig', toHex(nf1))).toBeNull();
     expect(await chainWith(null).landingOf!('sig', toHex(nf1))).toBeNull();
+  });
+
+  it('W-2: the same VJS bytes logged by another program, or by no program frame at all, land nothing', async () => {
+    const other = SystemProgram.programId.toBase58();
+    expect(await chainWith({ slot: 1234, meta: { err: null, logMessages: logs(vjs(nf1), other) } }).landingOf!('sig', toHex(nf1))).toBeNull();
+    expect(await chainWith({ slot: 1234, meta: { err: null, logMessages: [`Program data: ${Buffer.from(vjs(nf1)).toString('base64')}`] } }).landingOf!('sig', toHex(nf1))).toBeNull();
+    // a pool frame that ended before the line, then a foreign frame carrying it
+    const pool = ZK_SHIELDED.toBase58();
+    const split = [`Program ${pool} invoke [1]`, `Program ${pool} success`, ...logs(vjs(nf1), other)];
+    expect(await chainWith({ slot: 1234, meta: { err: null, logMessages: split } }).landingOf!('sig', toHex(nf1))).toBeNull();
+    // and the pool's own line next to a foreign one still lands
+    expect(await chainWith({ slot: 77, meta: { err: null, logMessages: [...logs(vjs(rb(32)), other), ...logs(vjs(nf1))] } }).landingOf!('sig', toHex(nf1))).toBe(77n);
   });
 });
 

@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Connection } from '@solana/web3.js';
 import { connectionPoolChain } from '../src/chain/poolChain.js';
-import { pdas } from '../src/chain/ix.js';
+import { pdas, ZK_SHIELDED } from '../src/chain/ix.js';
 
 const b64 = (s: string) => Buffer.from(s).toString('base64');
 
@@ -29,7 +29,9 @@ function fakeConn() {
     },
     onLogs() { throw new Error('no WebSocket on this route'); },
   };
-  const land = (sig: string, lines: string[], err: null | object = null) => { sigs.unshift({ signature: sig, err }); logs.set(sig, lines); };
+  // W-2 (audit 2026-12-04): a transaction's lines sit inside the pool program's own frame, as the runtime logs them
+  const framed = (lines: string[]) => [`Program ${ZK_SHIELDED.toBase58()} invoke [1]`, ...lines, `Program ${ZK_SHIELDED.toBase58()} success`];
+  const land = (sig: string, lines: string[], err: null | object = null) => { sigs.unshift({ signature: sig, err }); logs.set(sig, framed(lines)); };
   return { conn: conn as unknown as Connection, land, calls };
 }
 

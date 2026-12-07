@@ -15,8 +15,7 @@
  * match the innermost frame) or the runtime's "Log truncated" line ends the read, and what was collected up to there
  * under a consistent structure is returned. Nothing after it is trusted.
  *
- * NOT WIRED YET: chain/poolChain.ts `eventsOf` (both runtimes) still takes every data line. Switching it changes
- * what two existing test files feed as logs (bare data lines without frames), which needs the founder's go.
+ * Wired since 2026-12-07 (founder's go): chain/poolChain.ts `eventsOf` of both runtimes reads through this.
  */
 const ENTER = /^Program ([1-9A-HJ-NP-Za-km-z]{32,44}) invoke \[(\d+)\]$/;
 const LEAVE = /^Program ([1-9A-HJ-NP-Za-km-z]{32,44}) (?:success|failed: .*)$/;

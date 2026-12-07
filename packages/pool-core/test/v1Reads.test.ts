@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import type { Connection } from '@solana/web3.js';
 import { readVjsTail } from '../src/relayer/service.js';
 import { connectionPoolChain, FEED_READ_TRIES } from '../src/chain/poolChain.js';
+import { ZK_SHIELDED } from '../src/chain/ix.js';
 import { concat, u32le, u64le } from '../src/felt.js';
 import { platformCsprng, randomBytes } from '../src/rng.js';
 import { rawBatchOfConnection, readTxLogs, readTxsAnyVersion, rawRpcOfConnection } from '../src/chain/txLogs.js';
@@ -20,6 +21,9 @@ function vjsLine(nf1: Uint8Array): string {
   const b = concat(new TextEncoder().encode('P1V2VJS'), u32le(0), nf1, rb(32), rb(32), rb(32), u32le(0), u32le(0), u32le(1), u64le(0n), u64le(1n), rb(32), u64le(0n));
   return `Program data: ${Buffer.from(b).toString('base64')}`;
 }
+
+/** W-2 (audit 2026-12-04): the wallet's feed reads a pool event only inside the pool program's own frame */
+const framed = (line: string): string[] => [`Program ${ZK_SHIELDED.toBase58()} invoke [1]`, line, `Program ${ZK_SHIELDED.toBase58()} success`];
 
 type Tx = { sig: string; slot: number; version: 'legacy' | 0 | 1 | 2; logs: string[]; broken?: boolean; flaky?: number; late?: number };
 
@@ -149,8 +153,8 @@ describe('reading every transaction version (fix-2026-10-11 D2)', () => {
       await tick(40);
       const nfLegacy = rb(32); const nfV1 = rb(32);
       r.land({ sig: 'junk', slot: 2, version: 1, logs: JUNK_V1 });
-      r.land({ sig: 'mine', slot: 3, version: 'legacy', logs: [vjsLine(nfLegacy)] });
-      r.land({ sig: 'v1vjs', slot: 4, version: 1, logs: [vjsLine(nfV1)] });
+      r.land({ sig: 'mine', slot: 3, version: 'legacy', logs: framed(vjsLine(nfLegacy)) });
+      r.land({ sig: 'v1vjs', slot: 4, version: 1, logs: framed(vjsLine(nfV1)) });
       await tick(120);
       stop();
       const hex = (b: Uint8Array) => Buffer.from(b).toString('hex');
@@ -166,14 +170,14 @@ describe('reading every transaction version (fix-2026-10-11 D2)', () => {
       await tick(40);
       const nfA = rb(32); const nfB = rb(32); const nfC = rb(32);
       r.land({ sig: 'bad', slot: 2, version: 1, logs: [], broken: true });
-      r.land({ sig: 'flaky', slot: 3, version: 2, logs: [vjsLine(nfA)], flaky: 1 });
-      r.land({ sig: 'after', slot: 4, version: 'legacy', logs: [vjsLine(nfB)] });
+      r.land({ sig: 'flaky', slot: 3, version: 2, logs: framed(vjsLine(nfA)), flaky: 1 });
+      r.land({ sig: 'after', slot: 4, version: 'legacy', logs: framed(vjsLine(nfB)) });
       await tick(40);
       const hex = (b: Uint8Array) => Buffer.from(b).toString('hex');
       expect(got).toContain(hex(nfB)); // not dropped with the unreadable one
       await tick(150);
       expect(got).toContain(hex(nfA)); // the one that failed once is handed over at a later turn
-      r.land({ sig: 'next', slot: 5, version: 'legacy', logs: [vjsLine(nfC)] });
+      r.land({ sig: 'next', slot: 5, version: 'legacy', logs: framed(vjsLine(nfC)) });
       await tick(150);
       stop();
       expect(got).toContain(hex(nfC));
@@ -189,7 +193,7 @@ describe('reading every transaction version (fix-2026-10-11 D2)', () => {
       const stop = chain.onLogs((evs) => { for (const e of evs) got.push(Buffer.from(e.subarray(11, 43)).toString('hex')); }, () => true);
       await tick(40);
       const nf = rb(32);
-      r.land({ sig: 'late', slot: 2, version: 'legacy', logs: [vjsLine(nf)], late: 2 });
+      r.land({ sig: 'late', slot: 2, version: 'legacy', logs: framed(vjsLine(nf)), late: 2 });
       await tick(200);
       stop();
       // verify-fix 2026-10-11 V3: a null read is not a hand-over (counting it as one lost this landing at e720ed46)

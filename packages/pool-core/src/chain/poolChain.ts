@@ -11,6 +11,7 @@
 import { PublicKey, type Connection } from '@solana/web3.js';
 import { readU64le, toHex } from '../felt';
 import { pdas, ZK_SHIELDED } from './ix';
+import { poolDataFields } from './poolLogFrames';
 import type { PoolParams } from '../constants';
 import type { PoolChain } from '../wallet/types';
 import { rawRpcOfConnection, readTxLogs, type RawRpcCall } from './txLogs';
@@ -60,13 +61,11 @@ export function vjsNf1Of(ev: Uint8Array): string | null {
 }
 
 /** the VJS and other pool events of one transaction's logs ('Program data:' lines), as window events */
+const POOL_ID = ZK_SHIELDED.toBase58();
+/** W-2 (audit 2026-12-04): only the data lines the pool program itself wrote (poolLogFrames.ts), never a line another
+ * program of the same transaction printed with the bytes of a pool event */
 function eventsOf(lines: readonly string[]): Uint8Array[] {
-  const out: Uint8Array[] = [];
-  for (const line of lines) {
-    const m = /^Program data: (.+)$/.exec(line);
-    if (m) for (const f of m[1].split(' ')) out.push(Uint8Array.from(atob(f), (c) => c.charCodeAt(0)));
-  }
-  return out;
+  return poolDataFields(lines, POOL_ID);
 }
 
 /** fix-2026-10-11 D2: how many turns a transaction that cannot be read is asked for again before it is given up */
