@@ -210,6 +210,6 @@ describe('the envelope screen: withdraw an own-deposited note to the connected w
     }
     expect(fr.v2.send.ownDepositExitDetail).toContain('{amount}');
     expect(fr.v2.send.ownDepositExitDetail).toContain('{address}');
-    expect(`${JSON.stringify(Object.entries(fr.v2.send).filter(([k]) => k.startsWith('ownDepositExit')))}${JSON.stringify(Object.entries(s).filter(([k]) => k.startsWith('ownDepositExit')))}`).not.toMatch(/[–—]/);
+    expect(`${JSON.stringify(Object.entries(fr.v2.send).filter(([k]) => k.startsWith('ownDepositExit')))}${JSON.stringify(Object.entries(s).filter(([k]) => k.startsWith('ownDepositExit')))}`).not.toMatch(new RegExp(`[${String.fromCharCode(0x2013, 0x2014)}]`));
   });
 });
