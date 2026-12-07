@@ -21,13 +21,11 @@ import {
   KDF_HKDF_SHA256, KEM_X25519, KEM_XWING, keyConfigIsHybrid, keyConfigPin, XWING_ENC_BYTES, XWING_PUBLIC_KEY_BYTES,
 } from '../src/ohttp/index.js';
 import { ohttpRelayer, OHTTP_GET_PAD, OHTTP_POST_PAD } from '../src/transport/ohttp.js';
-import { OHTTP_POST_PAD as ENVELOPE_POST_PAD } from '../envelope-runtime/src/transport/ohttp.js';
 import type { FetchLike } from '../src/transport/http.js';
 import { handleOhttp } from '../src/server/handlers.js';
 import type { Relayer } from '../src/relayer/index.js';
 import { platformCsprng, randomBytes } from '../src/rng.js';
 import { SUBMISSION_BYTES } from '../src/relayer/submission.js';
-import { SUBMISSION_BYTES as ENVELOPE_SUBMISSION_BYTES } from '../envelope-runtime/src/relayer/submission.js';
 
 const H = (b: Uint8Array) => Buffer.from(b).toString('hex');
 const hx = (s: string) => Uint8Array.from(Buffer.from(s, 'hex'));
@@ -357,19 +355,16 @@ describe('D1: sealed sizes, measured (the inner padding is unchanged; the hybrid
     expect(sizesC).toEqual([HDR + 32 + OHTTP_GET_PAD + TAG]);
     expect(sizesH).toEqual([HDR + XWING_ENC_BYTES + OHTTP_GET_PAD + TAG]);
     expect(sizesH[0] - sizesC[0]).toBe(1088);
-    const post = { classic: { x25519: HDR + 32 + OHTTP_POST_PAD + TAG, hybrid: HDR + XWING_ENC_BYTES + OHTTP_POST_PAD + TAG }, envelope: { x25519: HDR + 32 + ENVELOPE_POST_PAD + TAG, hybrid: HDR + XWING_ENC_BYTES + ENVELOPE_POST_PAD + TAG } };
-    console.log(`sealed sizes (${new Date().toISOString()}): GET x25519 ${sizesC[0]} hybrid ${sizesH[0]}; POST classic pool x25519 ${post.classic.x25519} hybrid ${post.classic.hybrid}; POST envelope pool x25519 ${post.envelope.x25519} hybrid ${post.envelope.hybrid}`);
-    // the bounds a sealed submission must pass on its way. Classic pool: the site's forward (apps/web/lib/v2/worker.ts
-    // MAX_BODY) and the worker (server/main.ts maxBodyBytes), both the classic submission + 4,096. Envelope pool: the
-    // envelope relay's worker (the relay tree's server/main.ts maxBodyBytes, the envelope submission + 4,096) and the Tor
-    // gateway (ops/styx-tor-gateway/nginx.conf client_max_body_size 256k).
-    expect(post.classic.hybrid).toBeLessThanOrEqual(176_772 + 4_096);
-    expect(post.classic.hybrid).toBeLessThanOrEqual(SUBMISSION_BYTES + 4_096);
-    expect(post.envelope.hybrid).toBeLessThanOrEqual(ENVELOPE_SUBMISSION_BYTES + 4_096);
-    expect(post.envelope.hybrid).toBeLessThanOrEqual(256 * 1024);
+    // this tree's pool is the envelope pool (profile V61): one submission size
+    const post = { x25519: HDR + 32 + OHTTP_POST_PAD + TAG, hybrid: HDR + XWING_ENC_BYTES + OHTTP_POST_PAD + TAG };
+    console.log(`sealed sizes (${new Date().toISOString()}): GET x25519 ${sizesC[0]} hybrid ${sizesH[0]}; POST envelope pool x25519 ${post.x25519} hybrid ${post.hybrid}`);
+    expect([post.x25519, post.hybrid]).toEqual([234_331, 235_419]);
+    // the bounds a sealed submission must pass on its way: the worker (server/main.ts maxBodyBytes, the submission +
+    // 4,096) and the Tor gateway (ops/styx-tor-gateway/nginx.conf client_max_body_size 256k)
+    expect(post.hybrid).toBeLessThanOrEqual(SUBMISSION_BYTES + 4_096);
+    expect(post.hybrid).toBeLessThanOrEqual(256 * 1024);
     // what is left under each bound, so a later growth of the padding or of the proof shows here first
-    expect((SUBMISSION_BYTES + 4_096) - post.classic.hybrid).toBe(1_929);
-    expect((ENVELOPE_SUBMISSION_BYTES + 4_096) - post.envelope.hybrid).toBe(1_929);
-    expect(256 * 1024 - post.envelope.hybrid).toBe(26_725);
+    expect((SUBMISSION_BYTES + 4_096) - post.hybrid).toBe(1_929);
+    expect(256 * 1024 - post.hybrid).toBe(26_725);
   });
 });
