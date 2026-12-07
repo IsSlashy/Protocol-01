@@ -64,14 +64,25 @@ describe('the origin of a spent note (pure)', () => {
 
 describe('the own-deposit withdrawal rule (pure)', () => {
   const own = { origin: 'wallet-deposit', depositAddress: DEPOSIT_WALLET } as const;
-  const base: OwnDepositExitInput = { confirmed: true, destination: WALLET, connected: WALLET, depositWallets: [DEPOSIT_WALLET], spends: [own] };
+  const base: OwnDepositExitInput = { confirmed: true, destination: DEPOSIT_WALLET, connected: DEPOSIT_WALLET, depositWallets: [DEPOSIT_WALLET], spends: [own] };
 
-  it('an own note goes to the connected wallet or to an own deposit wallet, once confirmed', () => {
+  it('an own note goes back to the wallet that deposited it, once confirmed', () => {
     expect(ownDepositExitRefusal(base)).toBeNull();
     expect(ownDepositExitEligible(base)).toBe(true);
-    expect(ownDepositExitRefusal({ ...base, destination: DEPOSIT_WALLET })).toBeNull();
-    expect(ownDepositExitRefusal({ ...base, destination: DEPOSIT_WALLET, connected: null })).toBeNull();
+    expect(ownDepositExitRefusal({ ...base, connected: WALLET })).toBeNull();
+    expect(ownDepositExitRefusal({ ...base, connected: null })).toBeNull();
+    expect(ownDepositExitRefusal({ ...base, depositWallets: [] })).toBeNull();
     expect(ownDepositExitRefusal({ ...base, spends: [own, own] })).toBeNull();
+  });
+
+  it('never goes to another wallet of the user: that would tie two of their wallets together in public', () => {
+    // the connected wallet is not the wallet that deposited
+    expect(ownDepositExitRefusal({ ...base, destination: WALLET, connected: WALLET })).toBe('not-own-deposit');
+    // another deposit wallet of the same user
+    expect(ownDepositExitRefusal({ ...base, destination: WALLET, connected: WALLET, depositWallets: [DEPOSIT_WALLET, WALLET] })).toBe('not-own-deposit');
+    // two notes deposited by two wallets never leave together
+    expect(ownDepositExitRefusal({ ...base, depositWallets: [DEPOSIT_WALLET, WALLET], spends: [own, { origin: 'wallet-deposit', depositAddress: WALLET }] })).toBe('not-own-deposit');
+    expect(ownDepositExitRefusal({ ...base, spends: [{ origin: 'wallet-deposit' }] })).toBe('not-own-deposit');
   });
 
   it('is refused without the confirmation', () => {
@@ -82,7 +93,7 @@ describe('the own-deposit withdrawal rule (pure)', () => {
 
   it('is refused to a foreign address, or with no destination or no connected wallet', () => {
     expect(ownDepositExitRefusal({ ...base, destination: FOREIGN })).toBe('foreign-destination');
-    expect(ownDepositExitRefusal({ ...base, connected: null })).toBe('foreign-destination');
+    expect(ownDepositExitRefusal({ ...base, destination: WALLET, connected: null, depositWallets: [] })).toBe('foreign-destination');
     expect(ownDepositExitRefusal({ ...base, destination: undefined })).toBe('no-destination');
     expect(ownDepositExitRefusal({ ...base, destination: '' })).toBe('no-destination');
     expect(ownDepositExitRefusal({ ...base, destination: undefined, connected: null })).toBe('no-destination');
@@ -92,13 +103,13 @@ describe('the own-deposit withdrawal rule (pure)', () => {
     expect(ownDepositExitRefusal({ ...base, spends: [] })).toBe('no-spend');
     expect(ownDepositExitRefusal({ ...base, spends: [{ origin: 'other' }] })).toBe('not-own-deposit');
     expect(ownDepositExitRefusal({ ...base, spends: [own, { origin: 'other' }] })).toBe('not-own-deposit');
-    expect(ownDepositExitRefusal({ ...base, spends: [{ origin: 'other', depositAddress: WALLET }] })).toBe('not-own-deposit');
+    expect(ownDepositExitRefusal({ ...base, spends: [{ origin: 'other', depositAddress: DEPOSIT_WALLET }] })).toBe('not-own-deposit');
   });
 
   it('an unrecorded deposit only goes back to the address that signed it', () => {
     const found = { origin: 'unrecorded-deposit', depositAddress: ONE_TIME } as const;
     const wallets = [DEPOSIT_WALLET, ONE_TIME];
-    expect(ownDepositExitRefusal({ ...base, depositWallets: wallets, spends: [found] })).toBe('not-own-deposit');
+    expect(ownDepositExitRefusal({ ...base, destination: WALLET, connected: WALLET, depositWallets: wallets, spends: [found] })).toBe('not-own-deposit');
     expect(ownDepositExitRefusal({ ...base, depositWallets: wallets, destination: DEPOSIT_WALLET, spends: [found] })).toBe('not-own-deposit');
     expect(ownDepositExitRefusal({ ...base, depositWallets: wallets, destination: ONE_TIME, spends: [found] })).toBeNull();
     expect(ownDepositExitRefusal({ ...base, connected: ONE_TIME, destination: ONE_TIME, depositWallets: [], spends: [found] })).toBeNull();
@@ -155,7 +166,7 @@ function setup() {
 }
 
 describe('the own-deposit withdrawal on the simulated pool', () => {
-  it('an own note leaves to the connected wallet with the flag in an empty pool; without it, to a foreign address, with another amount or after the wallet changed, it does not', async () => {
+  it('an own note leaves to the wallet that deposited it with the flag in an empty pool; without it, to a foreign address, to another wallet of the user or with another amount, it does not', async () => {
     const { w, a, b, submitted, topUp, checkpoint } = setup();
     await a.wal.create();
     await b.wal.create();
@@ -204,14 +215,12 @@ describe('the own-deposit withdrawal on the simulated pool', () => {
     expect(plan.guard.reasons.some(r => r.blocking)).toBe(false);
     expect(codes(plan.guard.reasons)).toEqual(expect.arrayContaining(['crowd', 'timing', 'payee-edge', 'self-link', 'exact-exit']));
 
-    // another wallet of the user's, connected: allowed while it is the connected one; once the connected wallet
-    // changes, the prepared checks hold it and no proof starts
+    // another wallet of the user's, connected: the note is not offered to it and the plan is refused, because the money
+    // only goes back to the wallet that deposited it (two wallets of the user are never tied together in public)
     const second = fresh().toBase58();
     a.wal.connect(second);
-    const toSecond = a.wal.planPayment({ to: { kind: 'address', address: second }, amountLamports: amount, envelopeNoteId: n2.id, confirmOwnDepositExit: true });
-    expect(toSecond.guard.verdict, JSON.stringify(toSecond.guard.reasons)).toBe('send');
-    a.wal.connect(fresh().toBase58());
-    await expect(a.wal.prepare(toSecond)).rejects.toMatchObject({ name: 'GuardHoldError' });
+    expect(a.wal.balance().v2.envelopes).toEqual([n1, n2]);
+    expect(() => a.wal.planPayment({ to: { kind: 'address', address: second }, amountLamports: amount, envelopeNoteId: n2.id, confirmOwnDepositExit: true })).toThrowError(expect.objectContaining({ code: 'own-deposit-exit' }));
     expect(a.events.some(e => e.kind === 'proofStarted' || e.kind === 'transactionSent')).toBe(false);
     a.wal.connect(me);
 

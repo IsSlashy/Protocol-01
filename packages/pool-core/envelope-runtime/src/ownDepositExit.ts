@@ -75,9 +75,9 @@ export type OwnDepositExitRefusal = 'not-confirmed' | 'no-destination' | 'foreig
  * Why a withdrawal is NOT an own-deposit withdrawal, or null when it is one. The rule:
  * 1. the user confirmed the warning;
  * 2. the destination is the connected wallet or one of the user's own deposit wallets;
- * 3. at least one note is spent, and every spent note is either a 'wallet-deposit', or an 'unrecorded-deposit' that
- *    goes back to the very address that signed it (so a one-time key someone else may have funded is never tied to
- *    another wallet by this path).
+ * 3. at least one note is spent, and every spent note is a deposit of this wallet ('wallet-deposit' or
+ *    'unrecorded-deposit') that goes back to the very address that signed it (so two wallets of the user, or a one-time
+ *    key someone else may have funded, are never tied together by this path).
  */
 export function ownDepositExitRefusal(i: OwnDepositExitInput): OwnDepositExitRefusal | null {
   if (i.confirmed !== true) return 'not-confirmed';
@@ -86,8 +86,10 @@ export function ownDepositExitRefusal(i: OwnDepositExitInput): OwnDepositExitRef
   if (to !== i.connected && !i.depositWallets.includes(to)) return 'foreign-destination';
   if (i.spends.length === 0) return 'no-spend';
   for (const s of i.spends) {
-    if (s.origin === 'wallet-deposit') continue;
-    if (s.origin === 'unrecorded-deposit' && !!s.depositAddress && s.depositAddress === to) continue;
+    // review 2026-12-07: the warning says the money returns to the wallet of the deposit, so the rule says it too. A
+    // note a wallet deposited never leaves by this path to another wallet of the user: that would tie two of their
+    // wallets together in public, which the warning does not state
+    if ((s.origin === 'wallet-deposit' || s.origin === 'unrecorded-deposit') && !!s.depositAddress && s.depositAddress === to) continue;
     return 'not-own-deposit';
   }
   return null;
