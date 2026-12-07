@@ -14,6 +14,7 @@ import { lockClaimLink, lockDraftData, lockDraftOf, xLockOwner, xLockWalletKey, 
 import { decodeRequest, depositX, encodeRequest, freshNoteSecrets, freshRequestSecret, type OwnNote } from '../notes';
 import { platformCsprng, randomBytes } from '../rng';
 import { restoreEntries, Vault } from '../vault';
+import { drawCounter, raiseCounter } from '../counterLock';
 import { decodeStatic, encodeStatic, staticKeys } from '../staticAddr';
 import { PoolReplica, SyncError, type SyncedEvent } from '../sync';
 import { guardSend, type GuardInput, type GuardVerdict, type PoolDeposit, type PoolExit } from '../guard';
@@ -208,12 +209,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
   async function readNumber(key: string): Promise<bigint> {
     return BigInt(new TextDecoder().decode((await deps.storage.get(key)) ?? new TextEncoder().encode('0')));
   }
-  const readIndex = () => readNumber(DEP_CTR_KEY);
-  async function nextIndex(): Promise<bigint> {
-    const i = await readIndex();
-    await deps.storage.put(DEP_CTR_KEY, new TextEncoder().encode((i + 1n).toString()));
-    return i;
-  }
+  /** W-8 (audit 2026-12-04): the read and the write under one lock every tab shares (counterLock.ts) */
+  const nextIndex = (): Promise<bigint> => drawCounter(deps.storage, DEP_CTR_KEY);
 
   /** A deposit note's secrets: fresh from the CSPRNG (everlasting), or beta_i, psi and r of dep_i (recoverable). */
   async function depositSecrets() {
@@ -582,7 +579,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       if (found <= from) break;
       from = found;
       await deps.storage.put(SCAN_FROM_KEY, new TextEncoder().encode(from.toString()));
-      if ((await readIndex()) < found + RECOVER_GAP) await deps.storage.put(DEP_CTR_KEY, new TextEncoder().encode((found + RECOVER_GAP).toString()));
+      await raiseCounter(deps.storage, DEP_CTR_KEY, found + RECOVER_GAP);
       hits.push(...(await scanEvents(h, nk!, v, evs, era, statics, recoverScan(from))));
     }
     // a note found and spent in the same batch (always the case right after a restore) is marked spent from the

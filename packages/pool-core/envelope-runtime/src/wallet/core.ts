@@ -14,6 +14,7 @@ import { lockClaimLink, lockDraftData, lockDraftOf, xLockOwner, xLockWalletKey, 
 import { decodeRequest, depositX, encodeRequest, freshNoteSecrets, freshRequestSecret, REQUEST_VERSION, type OwnNote } from '../notes';
 import { platformCsprng, randomBytes } from '../../../src/rng';
 import { restoreEntries, Vault } from '../vault';
+import { drawCounter, raiseCounter } from '../../../src/counterLock';
 import { decodeStatic, encodeStatic, staticKeys } from '../staticAddr';
 import { depositFunder, PoolReplica, SyncError, type SyncedEvent, type TxMeta } from '../sync';
 import { guardSend, type GuardInput, type GuardVerdict, type PoolDeposit, type PoolExit } from '../guard';
@@ -224,9 +225,9 @@ export function createStyxWallet(deps: StyxWalletDeps) {
   async function drawOneTimeKey(src: OneTimeKeys, v: Vault, beforeBroadcast: () => void): Promise<DepositSigner> {
     const named = new Set<string>();
     for (const e of v.all()) if (e.data.address) named.add(e.data.address);
-    let i = await readNumber(OTK_CTR_KEY);
-    for (let n = 0; n < OTK_TRIES; n++, i++) {
-      await deps.storage.put(OTK_CTR_KEY, new TextEncoder().encode((i + 1n).toString()));
+    for (let n = 0; n < OTK_TRIES; n++) {
+      // W-8 (audit 2026-12-04): each try draws its index under the lock every tab shares, so two tabs never bind one key
+      const i = await drawCounter(deps.storage, OTK_CTR_KEY);
       const seed = depositKeySeed(need(pms, 'deposit key'), i);
       const address = new PublicKey(ed25519.getPublicKey(seed)).toBase58();
       if (named.has(address)) continue;
@@ -348,12 +349,8 @@ export function createStyxWallet(deps: StyxWalletDeps) {
   async function readNumber(key: string): Promise<bigint> {
     return BigInt(new TextDecoder().decode((await deps.storage.get(key)) ?? new TextEncoder().encode('0')));
   }
-  const readIndex = () => readNumber(DEP_CTR_KEY);
-  async function nextIndex(): Promise<bigint> {
-    const i = await readIndex();
-    await deps.storage.put(DEP_CTR_KEY, new TextEncoder().encode((i + 1n).toString()));
-    return i;
-  }
+  /** W-8 (audit 2026-12-04): the read and the write under one lock every tab shares (counterLock.ts) */
+  const nextIndex = (): Promise<bigint> => drawCounter(deps.storage, DEP_CTR_KEY);
 
   /** A deposit note's secrets: fresh from the CSPRNG (everlasting), or beta_i, psi and r of dep_i (recoverable). */
   async function depositSecrets() {
@@ -943,7 +940,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       if (found <= from) break;
       from = found;
       await deps.storage.put(SCAN_FROM_KEY, new TextEncoder().encode(from.toString()));
-      if ((await readIndex()) < found + RECOVER_GAP) await deps.storage.put(DEP_CTR_KEY, new TextEncoder().encode((found + RECOVER_GAP).toString()));
+      await raiseCounter(deps.storage, DEP_CTR_KEY, found + RECOVER_GAP);
       hits.push(...(await scanEvents(h, nk!, v, evs, era, statics, recoverScan(from))));
     }
     // a note found and spent in the same batch (always the case right after a restore) is marked spent from the
