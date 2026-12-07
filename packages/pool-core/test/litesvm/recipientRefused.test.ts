@@ -54,8 +54,9 @@ describe('R-2 on litesvm: a payout to the vault costs the relay nothing', () => 
       const refused = lines.filter((l) => l === 'flow failed: precheck: recipient');
       expect(refused.length, lines.join('\n')).toBeGreaterThanOrEqual(1);
       expect(refused.length).toBeLessThanOrEqual(MAX_AUTO_RETRIES + 1);
-      // nothing went past the precheck: no lease, no buffer, no landing, no program error
-      expect(lines.filter((l) => /^(operator: buffer|landed:|flow failed: (?!precheck: recipient))/.test(l)), lines.join('\n')).toEqual([]);
+      // nothing went past the precheck: no lease, no landing, no program error. The only operator line allowed is the
+      // in-memory loan of a buffer (taken before the gate, given back when it refuses, no transaction)
+      expect(lines.filter((l) => /^(operator: (?!buffer \w+ taken$)|landed:|flow failed: (?!precheck: recipient))/.test(l)), lines.join('\n')).toEqual([]);
       expect((await W.bridge.get(W.relayerKey.publicKey))!.lamports).toBe(relayBefore);
       expect((await W.bridge.get(vault))!.lamports).toBe(vaultBefore);
     } finally {

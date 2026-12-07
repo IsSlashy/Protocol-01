@@ -9,7 +9,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Keypair, PublicKey } from '@solana/web3.js';
 import { AGGREGATE_RENT, pdas, receiptsOf } from '../../src/chain/ix.js';
-import { closeOperatorBuffer, decodeLease, decodeReservation, initOperatorBuffer, leaseBuffer, LEASE_BOND, OPERATOR_LEASE_MAX_SLOTS, releaseLease, RES_BOND, RES_RENT, reservationPda, vpExpireReservation, vpReserve } from '../../src/chain/operator.js';
+import { closeOperatorBuffer, decodeLease, decodeReservation, initOperatorBuffer, leaseBuffer, LEASE_BOND, OPERATOR_LEASE_MAX_SLOTS, releaseLease, RES_BOND, RES_QUIET_WINDOWS, RES_RENT, resBondFor, reservationPda, vpExpireReservation, vpReserve } from '../../src/chain/operator.js';
 import { BUFFER_BYTES } from '../../src/constants.js';
 import { platformCsprng, randomBytes } from '../../src/rng.js';
 import { ERA, startWorld, type World } from './world.js';
@@ -19,6 +19,8 @@ import { DEFAULT_ABUSE } from '../../src/relayer/guards.js';
 let W: World;
 const payer = Keypair.generate();
 const W_SLOTS = 2_250; // W = 3E (WP10c, founder point 51)
+// P-2 (audit 2026-12-04): the slots after an expiry during which the account keeps its strikes and cannot be closed
+const QUIET = Number(RES_QUIET_WINDOWS) * W_SLOTS;
 const bal = async (k: PublicKey) => BigInt((await W.bridge.get(k))?.lamports ?? 0);
 const exists = async (k: PublicKey) => (await W.bridge.get(k)) !== null && ((await W.bridge.get(k))?.lamports ?? 0) > 0;
 const nf = () => randomBytes(platformCsprng, 32).map((b, j) => (j % 8 === 7 ? b & 0x3f : b));
@@ -102,6 +104,9 @@ describe('WP10c nullifier reservation (zk_shielded)', () => {
     await W.warp(W_SLOTS);
     await fails(W.must([vpExpireReservation(payer.publicKey, ERA, reservationPda(ERA, a), relayer.publicKey)], 'expire at expiry', payer), 'Reservation');
     await W.warp(1);
+    // P-2: past the expiry the close still waits for the quiet time
+    await fails(W.must([vpExpireReservation(payer.publicKey, ERA, reservationPda(ERA, a), relayer.publicKey)], 'expire inside the quiet time', payer), 'Reservation');
+    await W.warp(QUIET);
     await fails(W.must([vpExpireReservation(payer.publicKey, ERA, reservationPda(ERA, a), rival.publicKey)], 'expire to a wrong payer', payer), 'Reservation');
     const pot0 = await bal(pdas.pot(ERA)); const s0 = await potSurplus();
     const r1 = await bal(relayer.publicKey);
@@ -145,7 +150,8 @@ describe('WP10c nullifier reservation (zk_shielded)', () => {
     expect((await bal(owner.publicKey)) - o0).toBe(2n * RES_RENT);
     expect((await bal(pdas.pot(ERA))) - pot0).toBe(2n * RES_BOND);
     expect((await potSurplus()) - s0).toBe(2n * RES_BOND);
-    expect(g0 - (await bal(griefer.publicKey))).toBe(2n * (RES_RENT + RES_BOND));
+    // P-2: the takeover of a reservation that ended unused posts the doubled bond
+    expect(g0 - (await bal(griefer.publicKey))).toBe(2n * (RES_RENT + resBondFor(1)));
     // the owner is blocked for at most W slots
     await fails(W.must([vpReserve(owner.publicKey, ERA, a, b, [griefer.publicKey, griefer.publicKey])], 'owner while the block lives', payer), 'Reserved');
     await W.warp(W_SLOTS + 1);
@@ -153,12 +159,12 @@ describe('WP10c nullifier reservation (zk_shielded)', () => {
     const g1 = await bal(griefer.publicKey); const pot1 = await bal(pdas.pot(ERA)); const s1 = await potSurplus();
     await W.must([vpReserve(owner.publicKey, ERA, a, b, [griefer.publicKey, griefer.publicKey])], 'owner takes over after the block', payer);
     expect((await bal(griefer.publicKey)) - g1).toBe(2n * RES_RENT);
-    expect((await bal(pdas.pot(ERA))) - pot1).toBe(2n * RES_BOND);
-    expect((await potSurplus()) - s1).toBe(2n * RES_BOND);
+    expect((await bal(pdas.pot(ERA))) - pot1).toBe(2n * resBondFor(1));
+    expect((await potSurplus()) - s1).toBe(2n * resBondFor(1));
     const st = decodeReservation((await W.bridge.get(reservationPda(ERA, b)))!.data)!;
     expect(st.payer.toBase58()).toBe(owner.publicKey.toBase58());
-    // since g0 (taken after its own pair c, d was made): the griefer lost exactly its two forfeited bonds
-    expect(g0 - (await bal(griefer.publicKey))).toBe(2n * RES_BOND);
+    // since g0 (taken after its own pair c, d was made): the griefer lost exactly its two forfeited (doubled) bonds
+    expect(g0 - (await bal(griefer.publicKey))).toBe(2n * resBondFor(1));
   }, 300_000);
 
   it('vp_expire_reservation sends the bond only to the fee pot: naming another zk account (a reservation of the caller) as the pot is refused (repair R05)', async () => {
@@ -166,7 +172,7 @@ describe('WP10c nullifier reservation (zk_shielded)', () => {
     await W.bridge.call('airdrop', { to: who.publicKey.toBase58(), lamports: 10_000_000_000 });
     const [a, b] = [nf(), nf()];
     await W.must([vpReserve(who.publicKey, ERA, a, b)], 'reserve a pair that will expire', payer);
-    await W.warp(W_SLOTS + 1);
+    await W.warp(W_SLOTS + 1 + QUIET); // P-2: closable only after the quiet time
     const [c, d] = [nf(), nf()];
     await W.must([vpReserve(who.publicKey, ERA, c, d)], 'reserve a live pair', payer);
     const target = reservationPda(ERA, c);
@@ -194,8 +200,8 @@ describe('WP10c nullifier reservation (zk_shielded)', () => {
     await W.warp(W_SLOTS + 1);
     const o0 = await bal(owner.publicKey); const pot0 = await bal(pdas.pot(ERA)); const s0 = await potSurplus();
     await W.must([vpReserve(owner.publicKey, ERA, a, b, [owner.publicKey, owner.publicKey])], 'owner reserves its own expired reservation again', payer);
-    // its rent stays where it is, its two old bonds go to the pot, two new bonds are paid
-    expect(o0 - (await bal(owner.publicKey))).toBe(2n * RES_BOND);
+    // its rent stays where it is, its two old bonds go to the pot, two new (doubled, P-2) bonds are paid
+    expect(o0 - (await bal(owner.publicKey))).toBe(2n * resBondFor(1));
     expect((await bal(pdas.pot(ERA))) - pot0).toBe(2n * RES_BOND);
     expect((await potSurplus()) - s0).toBe(2n * RES_BOND);
     const st = decodeReservation((await W.bridge.get(reservationPda(ERA, a)))!.data)!;
