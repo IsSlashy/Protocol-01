@@ -1285,9 +1285,10 @@ fn edges_reservation_lifecycle() {
     pl.must(&[reserve_ix(&b, &a)], &[&bo], "bo takes over");
     let exp2 = exp1 + 1 + w;
     for r in [r1, r2] {
-        assert_eq!(state(&pl, &r), (rent + bond, b, exp2, bond), "bo's reservation");
+        // P-2 (audit 2026-12-04): the takeover of a reservation that ended unused holds the doubled bond
+        assert_eq!(state(&pl, &r), (rent + 2 * bond, b, exp2, 2 * bond), "bo's reservation");
     }
-    assert_eq!(b1 - pl.bal(&b), 2 * (rent + bond), "bo pays a rent and a bond each");
+    assert_eq!(b1 - pl.bal(&b), 2 * (rent + 2 * bond), "bo pays a rent and a doubled bond each");
     assert_eq!(pl.bal(&a) - a1, 2 * rent, "al's rents back");
     assert_eq!((surplus(&pl) - s1, pl.bal(&pot) - p1), (2 * bond, 2 * bond), "al's bonds to the pot's surplus");
     // bo renews its own expired reservations in place: a new bond each, the old ones to the pot
@@ -1296,22 +1297,27 @@ fn edges_reservation_lifecycle() {
     pl.must(&[reserve_ix(&b, &b)], &[&bo], "bo renews");
     let exp3 = exp2 + 1 + w;
     for r in [r1, r2] {
-        assert_eq!(state(&pl, &r), (rent + bond, b, exp3, bond), "bo's renewed reservation");
+        assert_eq!(state(&pl, &r), (rent + 4 * bond, b, exp3, 4 * bond), "bo's renewed reservation");
     }
-    assert_eq!(b2 - pl.bal(&b), 2 * bond, "a new bond only");
-    assert_eq!(surplus(&pl) - s2, 2 * bond);
+    assert_eq!(b2 - pl.bal(&b), 2 * 4 * bond, "a new bond only, doubled again");
+    assert_eq!(surplus(&pl) - s2, 2 * 2 * bond);
     // expire: refused at the expiry slot and to another account than the payer, then closed
     pl.warp(exp3);
     pl.refused(&[expire_ix(&r1, &b)], &[], RESERVATION, "expire at the expiry slot");
     pl.warp(exp3 + 1);
+    // P-2: the close waits for the sixteen quiet windows that keep the strikes
+    pl.refused(&[expire_ix(&r1, &b)], &[], RESERVATION, "expire inside the quiet time");
+    pl.warp(exp3 + 16 * w);
+    pl.refused(&[expire_ix(&r1, &b)], &[], RESERVATION, "expire at the last quiet slot");
+    pl.warp(exp3 + 16 * w + 1);
     pl.refused(&[expire_ix(&r1, &a)], &[], RESERVATION, "expire paying another account than the payer");
     let (b3, s3) = (pl.bal(&b), surplus(&pl));
     pl.must(&[expire_ix(&r1, &b)], &[], "expire");
     assert_eq!(pl.bal(&r1), 0, "the reservation is closed");
     assert!(pl.data(&r1).is_empty());
     assert_eq!(pl.bal(&b) - b3, rent, "its rent to its payer");
-    assert_eq!(surplus(&pl) - s3, bond, "its bond to the pot's surplus");
-    assert_eq!(state(&pl, &r2), (rent + bond, b, exp3, bond), "the other reservation untouched");
+    assert_eq!(surplus(&pl) - s3, 4 * bond, "its bond to the pot's surplus");
+    assert_eq!(state(&pl, &r2), (rent + 4 * bond, b, exp3, 4 * bond), "the other reservation untouched");
     assert_eq!(pl.monitor(), (0, 0));
 }
 

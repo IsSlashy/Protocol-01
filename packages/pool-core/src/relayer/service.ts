@@ -23,7 +23,7 @@ import { createOperatorPool } from './operatorPool';
 import { precheck, readRow, rowIndexOf, rowOfTable } from './precheck';
 import { envelopeCrowdCheck } from './envelopeCrowd';
 import { paramsFromConfig } from '../chain/poolChain';
-import { decodeLease, decodeReservation, LEASE_BOND, releaseLease, RES_BOND, RES_BYTES, RES_RENT, reservationPda, vpExpireReservation } from '../chain/operator';
+import { decodeLease, decodeReservation, LEASE_BOND, releaseLease, RES_BOND, RES_BYTES, RES_QUIET_WINDOWS, RES_RENT, reservationPda, vpExpireReservation } from '../chain/operator';
 import { fromHex, readU64le } from '../felt';
 import { poolLogsOf, type PoolLog } from '../chain/logs';
 import { rawRpcOfConnection, readTxLogs, type RawRpcCall } from '../chain/txLogs';
@@ -78,6 +78,8 @@ export interface ServiceConfig {
   reapEveryMs?: number;
   /** a per-flow buffer younger than this is never reaped (default 3,000 slots: past the proof window W, 2,250 slots at launch) */
   reapMinAgeSlots?: number;
+  /** P-2: the largest reservation bond this key posts for one nullifier (default: the program's largest) */
+  resBondCeiling?: bigint;
   /**
    * WP10c (founder point 45): the operator buffers of this key (made once with init_operator_buffer; 1 on the mainnet
    * launch budget, 2 on devnet). Flows lease them in turn and wait in one queue; no per-flow buffer is made.
@@ -338,6 +340,8 @@ export function createService(c: ServiceConfig): Service {
     operatorPool: operatorPool ?? undefined,
     account: async (k) => { const a = await conn.getAccountInfo(k, 'confirmed'); return a && a.lamports > 0 ? new Uint8Array(a.data) : null; },
     slot: async () => BigInt(await conn.getSlot('confirmed')),
+    window: async () => (await cfgRead()).windowSlots,
+    resBondCeiling: c.resBondCeiling,
     log: c.log, rebroadcastMs: c.rebroadcastMs, stageWriteBytes: c.stageWriteBytes, sendAttempts: c.sendAttempts,
     // D25: the pool transactions' journal in the worker's durable store (a restart never sends one beside another)
     journal: c.store,
@@ -492,6 +496,7 @@ export function createService(c: ServiceConfig): Service {
         commitment: 'confirmed', filters: [{ dataSize: RES_BYTES }, { memcmp: { offset: 16, bytes: c.signer.publicKey.toBase58() } }],
       })).flatMap((a) => { const d = decodeReservation(new Uint8Array(a.account.data)); return d ? [{ pubkey: a.pubkey, expiry: d.expiry, lamports: a.account.lamports }] : []; }),
       slot: () => conn.getSlot('confirmed'),
+      quietSlots: async () => RES_QUIET_WINDOWS * (await cfgRead()).windowSlots,
       expire: async (res) => {
         const lt = await conn.getLatestBlockhash('confirmed');
         const tx = signedWithLimit(c.signer, lt, vpExpireReservation(c.signer.publicKey, c.era, res, c.signer.publicKey));
