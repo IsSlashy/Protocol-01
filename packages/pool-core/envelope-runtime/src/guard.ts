@@ -133,6 +133,12 @@ export interface GuardVerdict {
    * or entered). Set by the wallet, never by guardSend.
    */
   capped?: boolean;
+  /**
+   * Founder 2026-12-07: this verdict was reached on the own-deposit withdrawal path (ownDepositExit.ts): the user
+   * confirmed the warning, the destination is their own wallet and every spent note is their own deposit, so the checks
+   * that only protect that deposit-to-withdrawal link are notices. Set by the wallet, never by guardSend.
+   */
+  ownDepositExit?: boolean;
 }
 
 const YOUNG_SECONDS = 3_600;

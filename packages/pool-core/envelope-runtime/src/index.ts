@@ -12,6 +12,8 @@ export * from './records';
 export * from './vault';
 export * from './guard';
 export { EXIT_SPREAD_SECONDS, STANDARD_EXIT_SIZES } from './linkChecks';
+// founder 2026-12-07: the own-deposit withdrawal's eligibility rule and its notices (pure)
+export * from './ownDepositExit';
 export * from './routing';
 export * from './vjs';
 export * from './sync';

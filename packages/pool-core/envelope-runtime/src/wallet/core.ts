@@ -38,6 +38,7 @@ import { observedSlotMs, vjsNf1Of } from '../chain/poolChain';
 import { gridFirstSlot, maturityShown } from '../../../src/wallet/maturity';
 import { EXIT_GRID, EXIT_SPREAD_SECONDS, exactExitRisk, requestTimeCheck, selfLinkOf, shiftedExit, type PriorExits } from '../linkChecks';
 import { linkMinimum, mergeCredit } from '../linkFloor';
+import { ownDepositExitRefusal, relaxOwnDepositExit, spendOrigin } from '../ownDepositExit';
 
 /** slots kept between the discreet hand-over and t_lo + E: the proof, the request and the relayer's view */
 const DISCREET_MARGIN_SLOTS = 40n;
@@ -152,7 +153,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
   let scannedCount = 0;
   let lastScanned: SyncedEvent | undefined;
   interface Running { at: Attempt; pub: Uint8Array; proof: Promise<Uint8Array>; cancel: () => void; startedAt: number }
-  interface GuardArgs { kind: GuardInput['kind']; amount: bigint; recipient: string | undefined; spends: OwnNote[]; requestAt?: number }
+  interface GuardArgs { kind: GuardInput['kind']; amount: bigint; recipient: string | undefined; spends: OwnNote[]; requestAt?: number; ownDepositExit?: boolean }
   let strictClock: { slot: bigint; unixTs: number } | undefined;
   interface Prep { plan: PaymentPlan; payee: Payee; startedAt: number; submitter: Uint8Array; guard: GuardArgs; envelopeInputs?: string[]; ctx?: BuilderContext; vp?: VjsPlan; next?: Running; pad?: Uint8Array }
   const prepared = new Map<string, Prep>();
@@ -626,7 +627,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
 
   const isWholeFace = (amount: bigint) => ENVELOPE_DENOMINATIONS_SOL.some(sol => BigInt(sol) * LAMPORTS_PER_SOL === amount);
 
-  function guardFor(kind: GuardInput['kind'], amount: bigint, recipient: string | undefined, spends: OwnNote[], planId = '', phase: 'plan' | 'send' | 'recheck' = 'plan', requestAt?: number): GuardVerdict {
+  function guardFor(kind: GuardInput['kind'], amount: bigint, recipient: string | undefined, spends: OwnNote[], planId = '', phase: 'plan' | 'send' | 'recheck' = 'plan', requestAt?: number, ownDepositExit = false): GuardVerdict {
     const p = need(params, 'params');
     const strict = isFixedEnvelopePool(p);
     const cp = replica.latestCheckpoint();
@@ -674,6 +675,21 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       if (requestAt !== undefined && requestTimeCheck({ requestSeenAt: requestAt, now: landingTime, amount, params: p, ownDeposits: record.deposits, ownAddresses: record.addresses, poolDeposits: pool.deposits })) {
         v.reasons.push({ code: 'request-time', blocking: true, detail: 'Too few other wallets have funded this request amount since it was seen.' });
       }
+      // Founder 2026-12-07 (ownDepositExit.ts): a confirmed withdrawal of the user's own deposits to their own wallet.
+      // Decided here, on every check, from the vault's facts of this moment: the notes this payment spends, the
+      // connected wallet, the deposit wallets. When it does not hold, nothing above is touched.
+      if (ownDepositExit && kind === 'exit' && recipient !== undefined) {
+        const vv = need(vault, 'record');
+        const all = vv.all();
+        const lr = linkRecord();
+        const refusal = ownDepositExitRefusal({ confirmed: true, destination: recipient, connected, depositWallets: lr.depositWallets, spends: spends.map(n => spendOrigin(vv.get(n.id), all)) });
+        if (refusal === null) {
+          v.reasons = relaxOwnDepositExit(v.reasons, publicExitRisk(amount, recipient, lr, p));
+          v.ownDepositExit = true;
+          if (v.reasons.some(r => r.blocking)) { v.verdict = 'hold'; v.waitSeconds = null; }
+          else { v.verdict = 'send'; v.waitSeconds = 0; }
+        }
+      }
       if (v.verdict === 'send' && v.reasons.some(r => r.blocking)) { v.verdict = 'hold'; v.waitSeconds = null; }
     }
     const young = spends.some((n) => (n.landedAt ?? 0) > now() - YOUNG_SECONDS);
@@ -710,7 +726,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const ready = new Set(availableEnvelopeNotes(ownNotes(), id).map(n => n.id));
       if (pinned.some(noteId => !ready.has(noteId))) throw new PlanError('envelope-note', 'A selected input is no longer available.');
     }
-    const g = guardFor(args.kind, args.amount, args.recipient, args.spends, id, phase, args.requestAt);
+    const g = guardFor(args.kind, args.amount, args.recipient, args.spends, id, phase, args.requestAt, args.ownDepositExit);
     if (g.verdict !== 'send') held(id, g);
     if (expected && (p.era !== expected.era || p.F !== expected.F || p.C_note !== expected.C_note || p.V_min !== expected.V_min || p.V_exit !== expected.V_exit || p.windowSlots !== expected.windowSlots || p.epochSlots !== expected.epochSlots)) {
       throw new PlanError('pool-changed', 'The payment terms changed. Review a fresh plan.');
@@ -1083,10 +1099,15 @@ export function createStyxWallet(deps: StyxWalletDeps) {
     balance(): Balance {
       const notes = ownNotes().filter((n) => n.state !== 'spent');
       const ready = notes.filter((n) => n.state === 'ready').reduce((s, n) => s + n.v, 0n);
+      // founder 2026-12-07: whether the note can leave by the own-deposit withdrawal to the connected wallet
+      // (ownDepositExit.ts); the field is absent when it cannot, so a wallet with no connected wallet reads as before
+      const vv = need(vault, 'vault');
+      const entries = connected === null ? [] : vv.all();
+      const ownExit = (n: OwnNote) => connected !== null && ownDepositExitRefusal({ confirmed: true, destination: connected, connected, depositWallets: [], spends: [spendOrigin(vv.get(n.id), entries)] }) === null;
       const envelopes = params && isFixedEnvelopePool(params) ? availableEnvelopeNotes(notes).flatMap(n => {
         const feeReserve = feeReserveOf(n);
         const faceSol = noteFace(n, feeReserve);
-        return faceSol === null ? [] : [{ id: n.id, faceSol, feeReserve }];
+        return faceSol === null ? [] : [{ id: n.id, faceSol, feeReserve, ...(ownExit(n) ? { ownDepositExit: true as const } : {}) }];
       }) : undefined;
       const readyFeeReserve = notes.reduce((sum, n) => sum + (n.state === 'ready' ? feeReserveOf(n) : 0n), 0n);
       const crowd = replica.depositCount;
@@ -1468,8 +1489,14 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const pp = await this.prepare(plan, { submitter: kp.publicKey.toBytes() });
       return this.send(pp, { waitLandingMs: o.waitLandingMs, via: async (body) => { await o.run(decodeSubmission(body), kp); } });
     },
-    /** Route, plan inputs and run the guard; nothing leaves the device. */
-    planPayment(o: { to: PayTo; amountLamports: bigint; envelopeNoteId?: string; source?: 'v2-balance' | 'public-wallet' | 'v1-note' | 'auto'; requestSeenAt?: number }): PaymentPlan {
+    /**
+     * Route, plan inputs and run the guard; nothing leaves the device.
+     * `confirmOwnDepositExit` (founder 2026-12-07, ownDepositExit.ts): the user accepted the plain warning that this
+     * withdrawal returns publicly to their own wallet. It plans the withdrawal of the one envelope note `envelopeNoteId`,
+     * whole (its value less the fee, no change), to `to.address`, and is refused unless that note is the user's own
+     * deposit and the address is the connected wallet or one of their deposit wallets. Without it nothing changes.
+     */
+    planPayment(o: { to: PayTo; amountLamports: bigint; envelopeNoteId?: string; confirmOwnDepositExit?: boolean; source?: 'v2-balance' | 'public-wallet' | 'v1-note' | 'auto'; requestSeenAt?: number }): PaymentPlan {
       const p = need(params, 'params');
       if (o.to.kind === 'claim' && isFixedEnvelopePool(p) && !isEnvelopeClaimAmount(o.amountLamports, p)) {
         throw new PlanError('envelope-amount', 'Select a supported net envelope value and include the claim fee.');
@@ -1479,7 +1506,18 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const notes = ownNotes();
       const envelopeSend = o.to.kind === 'claim' || o.to.kind === 'static';
       let selected: OwnNote[] | undefined;
-      if (o.envelopeNoteId !== undefined || (isNetEnvelopePool(p) && envelopeSend)) {
+      const ownExit = o.confirmOwnDepositExit === true;
+      if (ownExit) {
+        if (o.to.kind !== 'address' || o.envelopeNoteId === undefined || !isFixedEnvelopePool(p)) throw new PlanError('own-deposit-exit', 'An own-deposit withdrawal names one envelope note and a Solana address.');
+        const note = availableEnvelopeNotes(notes).find(n => n.id === o.envelopeNoteId);
+        if (!note) throw new PlanError('envelope-note', 'Select one available envelope note.');
+        // the whole note leaves: its value less the fee, no change and no second note
+        if (o.amountLamports !== note.v - p.F) throw new PlanError('own-deposit-exit', 'An own-deposit withdrawal returns the whole note less the fee.');
+        const vv = need(vault, 'record');
+        const refusal = ownDepositExitRefusal({ confirmed: true, destination: o.to.address, connected, depositWallets: linkRecord().depositWallets, spends: [spendOrigin(vv.get(note.id), vv.all())] });
+        if (refusal) throw new PlanError('own-deposit-exit', `This withdrawal is not a withdrawal of your own deposit to your own wallet (${refusal}).`);
+        selected = [note];
+      } else if (o.envelopeNoteId !== undefined || (isNetEnvelopePool(p) && envelopeSend)) {
         if (!envelopeSend || !isFixedEnvelopePool(p)) throw new PlanError('envelope-note', 'A selected envelope requires a private envelope payment.');
         const delivery = o.to.kind === 'claim' ? 'claim' : 'direct';
         const ready = availableEnvelopeNotes(notes);
@@ -1523,9 +1561,9 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       const spends = vp.inputs.filter((n): n is OwnNote => !!n);
       const requestAt = o.to.kind === 'request' ? requestFirstSeen(o.to.text, o.requestSeenAt) : undefined;
       const recipient = o.to.kind === 'address' ? o.to.address : isFixedEnvelopePool(p) && payee.kind === 'request' ? toHex(payee.request.o) : undefined;
-      const ga: GuardArgs = { kind: o.to.kind === 'address' ? 'exit' : 'internal', amount: o.amountLamports, recipient, spends, requestAt };
-      const g = guardFor(ga.kind, ga.amount, ga.recipient, ga.spends, id, 'plan', requestAt);
-      const plan: PaymentPlan = { id, route, amount: o.amountLamports, to: o.to, guard: g, fee: vp.fee, abandonLamports: vp.delta };
+      const ga: GuardArgs = { kind: o.to.kind === 'address' ? 'exit' : 'internal', amount: o.amountLamports, recipient, spends, requestAt, ...(ownExit ? { ownDepositExit: true } : {}) };
+      const g = guardFor(ga.kind, ga.amount, ga.recipient, ga.spends, id, 'plan', requestAt, ownExit);
+      const plan: PaymentPlan = { id, route, amount: o.amountLamports, to: o.to, guard: g, fee: vp.fee, abandonLamports: vp.delta, ...(ownExit ? { ownDepositExit: true } : {}) };
       if (g.youngNote) plan.youngNoteWarning = `This payment spends money that arrived less than an hour ago. ${g.crowd} other people have entered since. Topping up ahead of time makes payments harder to tie to you.`;
       linkChecks(plan, o.requestSeenAt);
       prepared.set(id, { plan, payee, startedAt: 0, submitter: new Uint8Array(32), guard: ga, envelopeInputs: selected?.map(n => n.id) });
@@ -1581,7 +1619,7 @@ export function createStyxWallet(deps: StyxWalletDeps) {
       // the guard runs again right before every handoff, on the record and pool data of that moment:
       // a deposit made between the plan and the click is checked too (principal goal (b))
       const recheck = (phase: 'send' | 'recheck') => {
-        const g = guardFor(st.guard.kind, st.guard.amount, st.guard.recipient, st.guard.spends, pp.plan.id, phase, st.guard.requestAt);
+        const g = guardFor(st.guard.kind, st.guard.amount, st.guard.recipient, st.guard.spends, pp.plan.id, phase, st.guard.requestAt, st.guard.ownDepositExit);
         if (g.verdict === 'hold' || (g.verdict === 'discreet' && sendMode !== 'discreet')) {
           emit({ kind: 'guardHold', planId: pp.plan.id, crowd: g.crowd, threshold: g.threshold, waitSeconds: g.waitSeconds, reasons: g.reasons.map((r) => r.detail) });
           throw new GuardHoldError(g);

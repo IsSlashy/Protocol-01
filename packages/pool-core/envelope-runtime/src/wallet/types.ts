@@ -179,7 +179,7 @@ export interface MaturingNote {
 export interface Balance {
   totalLamports: bigint;
   v1: { notes: V1NoteRef[]; lamports: bigint };
-  v2: { ready: bigint; readyFeeReserve?: bigint; envelopes?: { id: string; faceSol: number; feeReserve: bigint }[]; maturing: MaturingNote[]; lamports: bigint };
+  v2: { ready: bigint; readyFeeReserve?: bigint; envelopes?: { id: string; faceSol: number; feeReserve: bigint; ownDepositExit?: true }[]; maturing: MaturingNote[]; lamports: bigint };
   backup: BackupState;
 }
 
@@ -205,6 +205,12 @@ export interface PaymentPlan {
   dilution?: { pieces: bigint[]; kept: bigint; total: bigint; topUp: bigint; noOtherBalance: boolean };
   /** WP10d point 59 (warn only): the requester could link this payment to a deposit made after its request, by time */
   requestTime?: { ownDepositsAfter: number; othersSince: number; threshold: number };
+  /**
+   * Founder 2026-12-07: planned as the confirmed withdrawal of the user's own deposit to their own wallet
+   * (planPayment's confirmOwnDepositExit, ownDepositExit.ts). selfLink and exactExit are then information only: the
+   * guard's reasons say what still blocks.
+   */
+  ownDepositExit?: true;
 }
 
 export interface PreparedPayment {
