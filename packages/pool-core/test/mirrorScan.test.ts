@@ -4,6 +4,7 @@
  * now shared: one backward pass serves every older epoch, and a newer epoch reads only the signatures since.
  */
 import { describe, expect, it } from 'vitest';
+import { ZK_SHIELDED } from '../src/chain/ix.js';
 import { memoryRecordStore, rpcEpochSource, type MirrorRpc } from '../src/mirror/rpcSource.js';
 
 describe('the mirror signature scan', () => {
@@ -52,7 +53,7 @@ describe('the mirror signature scan', () => {
     };
     const dep = Buffer.from(new Uint8Array([...new TextEncoder().encode('P1V2DEP'), 1])).toString('base64');
     const payer = '11111111111111111111111111111112';
-    const src = rpcEpochSource({ ...rpc, transaction: async (s) => ({ slot: 1, blockTime: 0, err: null, logMessages: [`Program data: ${dep}`], accountKeys: [payer], preBalances: [0], postBalances: [0] }) }, { epochSlots: 750, firstSlot: 1_000, records: memoryRecordStore() });
+    const src = rpcEpochSource({ ...rpc, transaction: async (s) => ({ slot: 1, blockTime: 0, err: null, logMessages: [`Program ${ZK_SHIELDED.toBase58()} invoke [1]`, `Program data: ${dep}`, `Program ${ZK_SHIELDED.toBase58()} success`], accountKeys: [payer], preBalances: [0], postBalances: [0] }) }, { epochSlots: 750, firstSlot: 1_000, records: memoryRecordStore() });
     const res = await Promise.all(Array.from({ length: 50 }, (_, i) => src.events(BigInt(i % 3))));
     // each epoch holds 30 transactions: a meta and one pool event each, never a duplicate
     for (const r of res) expect(r.length).toBe(60);

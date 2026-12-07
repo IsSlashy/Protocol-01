@@ -15,6 +15,7 @@ import { getBase58Encoder } from '@solana/kit';
 import { CHUNKS, LAST_CHUNK_BYTES, RECORD_BYTES } from '../constants';
 import { encodeTxMeta } from '../sync';
 import { VERIFIER_V2, ZK_SHIELDED } from '../chain/ix';
+import { poolDataFields } from '../chain/poolLogFrames';
 import type { EpochSource } from './index';
 
 export interface RawTx {
@@ -149,11 +150,8 @@ export function rpcEpochSource(rpc: MirrorRpc, o: { epochSlots: number; firstSlo
       for (const sig of sigs) {
         const tx = await rpc.transaction(sig);
         if (!tx || tx.err) continue;
-        const fields: Uint8Array[] = [];
-        for (const line of tx.logMessages) {
-          const m = /^Program data: (.+)$/.exec(line);
-          if (m) for (const f of m[1].split(' ')) fields.push(new Uint8Array(Buffer.from(f, 'base64')));
-        }
+        // W-2 (audit 2026-12-04): only the data lines the pool program itself wrote
+        const fields = poolDataFields(tx.logMessages, program.toBase58());
         const pool = fields.filter((f) => f.length > 7 && /^P1V2(DEP|MIG|VJS|FLB|CKP)$/.test(String.fromCharCode(...f.subarray(0, 7))));
         if (pool.length === 0) continue;
         const vjs = pool.find((f) => String.fromCharCode(...f.subarray(0, 7)) === 'P1V2VJS');

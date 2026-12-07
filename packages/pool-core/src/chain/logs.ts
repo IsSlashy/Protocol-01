@@ -4,6 +4,8 @@
  * matched locally (SD 9 "Sync"): no per-note or per-address query.
  */
 import { readU64le } from '../felt';
+import { ZK_SHIELDED } from './ix';
+import { poolDataFields } from './poolLogFrames';
 
 export type PoolLog =
   | { kind: 'deposit'; seq: bigint; door: bigint; x: Uint8Array; leaf: Uint8Array; tree: number; idx: number; migrated?: boolean }
@@ -48,16 +50,15 @@ export function parsePoolLog(b: Uint8Array): PoolLog | null {
   }
 }
 
-/** Extract the pool's "Program data:" lines of a transaction's log messages. */
-export function poolLogsOf(logMessages: readonly string[]): PoolLog[] {
+/**
+ * The pool events of a transaction's log messages: only the "Program data:" lines the pool program itself wrote
+ * (poolLogFrames.ts, audit 2026-12-04 W-2), never a line another program of the same transaction printed.
+ */
+export function poolLogsOf(logMessages: readonly string[], program: string = ZK_SHIELDED.toBase58()): PoolLog[] {
   const out: PoolLog[] = [];
-  for (const line of logMessages) {
-    const m = /^Program data: (.+)$/.exec(line);
-    if (!m) continue;
-    for (const field of m[1].split(' ')) {
-      const parsed = parsePoolLog(Uint8Array.from(Buffer.from(field, 'base64')));
-      if (parsed) out.push(parsed);
-    }
+  for (const field of poolDataFields(logMessages, program)) {
+    const parsed = parsePoolLog(field);
+    if (parsed) out.push(parsed);
   }
   return out;
 }

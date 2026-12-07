@@ -13,6 +13,7 @@ import { u64le } from '../src/felt.js';
 import { platformCsprng, randomBytes } from '../src/rng.js';
 import { CHUNKS, LAST_CHUNK_BYTES, RECORD_BYTES } from '../src/constants.js';
 import { h, w } from './fixture.js';
+import { ZK_SHIELDED } from '../src/chain/ix.js';
 import { SimPool } from './simpool.js';
 
 const b64 = (b: Uint8Array) => Buffer.from(b).toString('base64');
@@ -33,7 +34,7 @@ describe('mirror from RPC', () => {
       const pool = isMeta ? evs[i + 1] : evs[i];
       if (isMeta) i++;
       const payer = meta ? Keypair.generate().publicKey.toBase58() : Keypair.generate().publicKey.toBase58();
-      txs.push({ sig: `s${k}`, slot: 10_000 + k, tx: { slot: 10_000 + k, blockTime: 1_800_000_000 + k, err: null, logMessages: ['Program log: x', `Program data: ${b64(pool)}`], accountKeys: [payer, recipient.toBase58()], preBalances: [0, 0], postBalances: [0, 0] } });
+      txs.push({ sig: `s${k}`, slot: 10_000 + k, tx: { slot: 10_000 + k, blockTime: 1_800_000_000 + k, err: null, logMessages: [`Program ${ZK_SHIELDED.toBase58()} invoke [1]`, 'Program log: x', `Program data: ${b64(pool)}`, `Program ${ZK_SHIELDED.toBase58()} success`], accountKeys: [payer, recipient.toBase58()], preBalances: [0, 0], postBalances: [0, 0] } });
       k++;
     }
     // a failed tx and a tx of the next epoch are left out
@@ -138,7 +139,7 @@ describe('mirror: records of a VJS landed by another submitter (chunk reader)', 
     // a last chunk whose records do not hash to the landed value is skipped
     const onBuffer = [wc(CHUNKS - 2, rb(3_840)), wc(CHUNKS - 1, rb(LAST_CHUNK_BYTES)), wc(CHUNKS - 1, last)];
     const asked: string[] = [];
-    const tx: RawTx = { slot: 10_005, blockTime: 1_800_000_005, err: null, logMessages: [`Program data: ${b64(log)}`], accountKeys: keys, vjsAccounts: keys.map((_, i) => i), preBalances: keys.map(() => 0), postBalances: keys.map(() => 0) };
+    const tx: RawTx = { slot: 10_005, blockTime: 1_800_000_005, err: null, logMessages: [`Program ${ZK_SHIELDED.toBase58()} invoke [1]`, `Program data: ${b64(log)}`, `Program ${ZK_SHIELDED.toBase58()} success`], accountKeys: keys, vjsAccounts: keys.map((_, i) => i), preBalances: keys.map(() => 0), postBalances: keys.map(() => 0) };
     const rpc: MirrorRpc = {
       finalizedSlot: async () => 10_000 + 750 + 10,
       signatures: async (_p, o) => (o.before ? [] : [{ signature: 'pool', slot: 10_005, err: null }]),

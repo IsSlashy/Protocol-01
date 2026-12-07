@@ -120,9 +120,9 @@ describe('reading every transaction version (fix-2026-10-11 D2)', () => {
     it('(1) a junk v1 transaction naming the pool is read and ignored; (2) a v1 vp_vjs is counted like a legacy one', async () => {
       const nfLegacy = rb(32); const nfV1 = rb(32);
       const { conn } = rpc([
-        { sig: 'a', slot: 1_001, version: 'legacy', logs: [vjsLine(nfLegacy)] },
+        { sig: 'a', slot: 1_001, version: 'legacy', logs: framed(vjsLine(nfLegacy)) },
         { sig: 'junk', slot: 1_002, version: 1, logs: JUNK_V1 },
-        { sig: 'b', slot: 1_003, version: 1, logs: [vjsLine(nfV1)] },
+        { sig: 'b', slot: 1_003, version: 1, logs: framed(vjsLine(nfV1)) },
       ]);
       const cache = new Map();
       const vjs = await readVjsTail(conn as never, 1_000, cache);
@@ -133,9 +133,9 @@ describe('reading every transaction version (fix-2026-10-11 D2)', () => {
     it('(3) -32015 naming a newer version: read at it; a transaction that cannot be read fails the read closed, after the rest is kept', async () => {
       const nf = rb(32);
       const { conn } = rpc([
-        { sig: 'v2', slot: 1_001, version: 2, logs: [vjsLine(nf)] },
+        { sig: 'v2', slot: 1_001, version: 2, logs: framed(vjsLine(nf)) },
         { sig: 'bad', slot: 1_002, version: 1, logs: [], broken: true },
-        { sig: 'c', slot: 1_003, version: 'legacy', logs: [vjsLine(rb(32))] },
+        { sig: 'c', slot: 1_003, version: 'legacy', logs: framed(vjsLine(rb(32))) },
       ]);
       const cache = new Map();
       await expect(readVjsTail(conn as never, 1_000, cache)).rejects.toThrow(/Internal error/);

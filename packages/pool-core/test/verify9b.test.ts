@@ -18,6 +18,7 @@ import { platformCsprng, randomBytes } from '../src/rng.js';
 import { MemoryStore } from '../src/vault.js';
 import type { PoolChain } from '../src/wallet/types.js';
 import { h } from './fixture.js';
+import { ZK_SHIELDED } from '../src/chain/ix.js';
 import { crowd, fresh, world } from './world.js';
 
 const rb = (n: number) => randomBytes(platformCsprng, n);
@@ -37,7 +38,7 @@ describe('verify9b (V02, V03): the window build reads a payment\'s records back 
     // newest first before the pool tx: this flow's chunks, then the flow before it on the same buffer
     const onBuffer = [wc(CHUNKS - 2, rb(3_840)), last, wc(CHUNKS - 3, rb(3_840)), wc(CHUNKS - 4, rb(3_840)), wc(CHUNKS - 1, rb(LAST_CHUNK_BYTES)), wc(CHUNKS - 2, rb(3_840))];
     let reads = 0;
-    const tx: RawTx = { slot: 10_005, blockTime: 1_800_000_005, err: null, logMessages: [`Program data: ${Buffer.from(log).toString('base64')}`], accountKeys: keys, vjsAccounts: keys.map((_, i) => i), preBalances: keys.map(() => 0), postBalances: keys.map(() => 0) };
+    const tx: RawTx = { slot: 10_005, blockTime: 1_800_000_005, err: null, logMessages: [`Program ${ZK_SHIELDED.toBase58()} invoke [1]`, `Program data: ${Buffer.from(log).toString('base64')}`, `Program ${ZK_SHIELDED.toBase58()} success`], accountKeys: keys, vjsAccounts: keys.map((_, i) => i), preBalances: keys.map(() => 0), postBalances: keys.map(() => 0) };
     const rpc: MirrorRpc = {
       finalizedSlot: async () => 10_000 + 750 + 10,
       signatures: async (_p, o) => (o.before ? [] : [{ signature: 'pool', slot: 10_005, err: null }]),

@@ -3,6 +3,9 @@
  */
 import { describe, expect, it } from 'vitest';
 import { poolDataFields } from '../src/chain/poolLogFrames.js';
+import { poolLogsOf } from '../src/chain/logs.js';
+import { ZK_SHIELDED } from '../src/chain/ix.js';
+import { concat, u32le, u64le } from '../src/felt.js';
 
 const POOL = 'Poo' + '2'.repeat(41); // synthetic: base58 text of a program id's length, not a real address
 const OTHER = '11111111111111111111111111111111';
@@ -91,5 +94,17 @@ describe('pool data lines by their author', () => {
   it('another id is another author, even one character apart', () => {
     const near = POOL.slice(0, -1) + (POOL.endsWith('c') ? 'd' : 'c');
     expect(poolDataFields([enter(near, 1), data('P1V2VJS-x'), ok(near)], POOL)).toEqual([]);
+  });
+
+  it('poolLogsOf (the classic relay tail and the site metrics): a VJS line counts only inside the pool frame', () => {
+    const z = new Uint8Array(32);
+    const vjs = concat(new TextEncoder().encode('P1V2VJS'), u32le(0), z.map(() => 7), z, z, z, u32le(0), u32le(0), u32le(1), u64le(0n), u64le(1n), z, u64le(0n));
+    const line = `Program data: ${Buffer.from(vjs).toString('base64')}`;
+    const pool = ZK_SHIELDED.toBase58();
+    expect(poolLogsOf([enter(pool, 1), line, ok(pool)]).map((l) => l.kind)).toEqual(['vjs']);
+    expect(poolLogsOf([line])).toEqual([]);
+    expect(poolLogsOf([enter(OTHER, 1), line, ok(OTHER)])).toEqual([]);
+    expect(poolLogsOf([enter(pool, 1), enter(OTHER, 2), line, ok(OTHER), ok(pool)])).toEqual([]);
+    expect(poolLogsOf([enter(OTHER, 1), line, ok(OTHER)], OTHER).map((l) => l.kind)).toEqual(['vjs']);
   });
 });
