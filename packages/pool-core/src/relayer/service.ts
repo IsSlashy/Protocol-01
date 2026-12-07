@@ -257,6 +257,11 @@ export function createService(c: ServiceConfig): Service {
   // WP10c: with operator buffers a flow fronts the leased receipts' rent, the lease bond and two reservations (all
   // back at the pool transaction or the clean abort) and its fees; the buffer itself is the operator's fixed capacity
   const perFlow = (operatorPool ? BigInt(PER_FLOW_RECEIPTS_RENT) + LEASE_BOND + 2n * (RES_RENT + RES_BOND) : BigInt(c.bufferRentLamports + PER_FLOW_RECEIPTS_RENT)) + (c.abuse?.flowCostLamports ?? DEFAULT_ABUSE.flowCostLamports);
+  async function canSpend(amount: bigint): Promise<boolean> {
+    const bal = BigInt(await conn.getBalance(c.signer.publicKey, 'confirmed'));
+    const running = BigInt(c.operatorBuffers?.length || (c.abuse?.maxRunning ?? DEFAULT_ABUSE.maxRunning));
+    return canSpendRule(bal, amount, { stopLoss: c.budget?.stopLossWorthLamports ?? 0n, floor: c.budget?.floorLamports ?? 0n, running, perFlow });
+  }
   const runner = createChainRunner({
     rpcs: c.wrapRpc ? rpcs.map((r, i) => c.wrapRpc!(r, i)) : rpcs, signer: c.signer, bufferRentLamports: c.bufferRentLamports, receiptsRentLamports: PER_FLOW_RECEIPTS_RENT, nftRentLamports: NFT_RENT,
     digest: (s) => w.vjs_digest(s.proof, s.statement, ZK_SHIELDED.toBytes(), submitter, PROFILE_V48),
@@ -279,6 +284,8 @@ export function createService(c: ServiceConfig): Service {
     slot: async () => BigInt(await conn.getSlot('confirmed')),
     window: async () => (await cfgRead()).windowSlots,
     resBondCeiling: c.resBondCeiling,
+    // a grown bond leaves the key only when every running flow still has its planned float (the canSpend rule)
+    canHold: (extra) => canSpend(extra),
     log: c.log, rebroadcastMs: c.rebroadcastMs, stageWriteBytes: c.stageWriteBytes,
     precheck: async (st) => {
       // perf-2026-10-10: the nullifier set (replica and open-epoch tail) is read while the accounts are, and the slot
@@ -436,11 +443,7 @@ export function createService(c: ServiceConfig): Service {
     relayer, mirror, submitter, meter, catchUp: follow,
     stop: () => { if (ticker) clearInterval(ticker); if (reaper) clearInterval(reaper); follow?.stop(); },
     warm: () => runner.warm!(), closeSpare: () => runner.closeSpare!(), reap,
-    async canSpend(amount) {
-      const bal = BigInt(await conn.getBalance(c.signer.publicKey, 'confirmed'));
-      const running = BigInt(c.operatorBuffers?.length || (c.abuse?.maxRunning ?? DEFAULT_ABUSE.maxRunning));
-      return canSpendRule(bal, amount, { stopLoss: c.budget?.stopLossWorthLamports ?? 0n, floor: c.budget?.floorLamports ?? 0n, running, perFlow });
-    },
+    canSpend,
     async recover() {
       let released = 0;
       for (const b of c.operatorBuffers ?? []) {
