@@ -50,6 +50,11 @@ export async function reapOrphans(d: ReaperDeps): Promise<ReapResult> {
 export interface ReservationReaperDeps {
   list: () => Promise<{ pubkey: PublicKey; expiry: bigint; lamports: number }[]>;
   slot: () => Promise<number>;
+  /**
+   * P-2: the slots after its expiry during which the program refuses the close (RES_QUIET_WINDOWS proof windows,
+   * reserve_bond.rs may_close). Default 0: the close is tried right after the expiry.
+   */
+  quietSlots?: () => Promise<bigint>;
   /** vp_expire_reservation signed by the key; its rent back to the key, its bond to the fee pot */
   expire: (res: PublicKey) => Promise<string>;
   log?: (line: string) => void;
@@ -64,8 +69,11 @@ export async function reapReservations(d: ReservationReaperDeps): Promise<{ expi
   const list = await d.list();
   if (list.length === 0) return r;
   const now = BigInt(await d.slot());
+  const quiet = d.quietSlots ? await d.quietSlots() : 0n;
+  if (quiet < 0n) throw new Error('quietSlots: negative');
   for (const x of list) {
-    if (now <= x.expiry) { r.live++; continue; }
+    // not closable yet (live, or inside the quiet time that keeps its strikes): no transaction is sent for it
+    if (now <= x.expiry + quiet) { r.live++; continue; }
     try { await d.expire(x.pubkey); r.expired++; } catch (e) { r.failed++; d.log?.(`reaper: expire failed: ${(e as Error).message.split('\n')[0].slice(0, 120)}`); }
   }
   if (r.expired || r.failed) d.log?.(`reaper: expired ${r.expired} reservations of the key (rent back, bond to the fee pot), ${r.failed} failed`);
