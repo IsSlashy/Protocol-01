@@ -318,6 +318,11 @@ export function createService(c: ServiceConfig): Service {
   const keptOut = new Map<string, bigint>();
   let stopped = false;
   const perFlow = perFlowLamports({ operator: !!operatorPool, bufferRentLamports: c.bufferRentLamports, flowCostLamports: c.abuse?.flowCostLamports ?? DEFAULT_ABUSE.flowCostLamports });
+  async function canSpend(amount: bigint): Promise<boolean> {
+    const bal = BigInt(await conn.getBalance(c.signer.publicKey, 'confirmed'));
+    const running = BigInt(c.operatorBuffers?.length || (c.abuse?.maxRunning ?? DEFAULT_ABUSE.maxRunning));
+    return canSpendRule(bal, amount, { stopLoss: c.budget?.stopLossWorthLamports ?? 0n, floor: c.budget?.floorLamports ?? 0n, running, perFlow });
+  }
   const runner = createChainRunner({
     rpcs: c.wrapRpc ? rpcs.map((r, i) => c.wrapRpc!(r, i)) : rpcs, signer: c.signer, bufferRentLamports: c.bufferRentLamports, receiptsRentLamports: PER_FLOW_RECEIPTS_RENT,
     aggregateRentLamports: AGGREGATE_RENT, nftRentLamports: NFT_RENT,
@@ -343,6 +348,8 @@ export function createService(c: ServiceConfig): Service {
     slot: async () => BigInt(await conn.getSlot('confirmed')),
     window: async () => (await cfgRead()).windowSlots,
     resBondCeiling: c.resBondCeiling,
+    // a grown bond leaves the key only when every running flow still has its planned float (the canSpend rule)
+    canHold: (extra) => canSpend(extra),
     log: c.log, rebroadcastMs: c.rebroadcastMs, stageWriteBytes: c.stageWriteBytes, sendAttempts: c.sendAttempts,
     // D25: the pool transactions' journal in the worker's durable store (a restart never sends one beside another)
     journal: c.store,
@@ -543,11 +550,7 @@ export function createService(c: ServiceConfig): Service {
     relayer, mirror, submitter, meter, catchUp: follow,
     stop: () => { stopped = true; if (ticker) clearInterval(ticker); if (reaper) clearInterval(reaper); follow?.stop(); },
     warm: () => runner.warm!(), closeSpare: () => runner.closeSpare!(), reap,
-    async canSpend(amount) {
-      const bal = BigInt(await conn.getBalance(c.signer.publicKey, 'confirmed'));
-      const running = BigInt(c.operatorBuffers?.length || (c.abuse?.maxRunning ?? DEFAULT_ABUSE.maxRunning));
-      return canSpendRule(bal, amount, { stopLoss: c.budget?.stopLossWorthLamports ?? 0n, floor: c.budget?.floorLamports ?? 0n, running, perFlow });
-    },
+    canSpend,
     async recover() {
       let released = 0;
       let kept = 0;
